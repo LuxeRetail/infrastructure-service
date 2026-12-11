@@ -69,15 +69,45 @@ For a local "sold out" demo use `INVENTORY_STUB_REJECT_SKU=SKU2` with stub mode.
 This verifies the full flash-sale path:
 order -> inventory reservation -> transactional outbox -> SQS -> notification -> DynamoDB.
 
-1. Start the stack with HTTP inventory mode and the notification consumer on
-   (see `.env.example`):
+1. Configure `.env` (git-ignored). Copy the example and set the values there —
+   **do not use `set` in CMD**, because Windows shell variables override `.env`:
 
    ```bat
-   set INVENTORY_MODE=http
-   set NOTIFICATION_CONSUMER_ENABLED=true
-   docker compose up -d --build
-   docker compose ps
+   copy .env.example .env
    ```
+
+   Required values in `.env`:
+
+   ```
+   INVENTORY_MODE=http
+   INVENTORY_BASE_URL=http://inventory-service:8083
+   NOTIFICATION_CONSUMER_ENABLED=true
+   USER_SERVICE_TOKEN=<minted token, see step 2>
+   ```
+
+   If you previously exported any of these with `set`, clear them so `.env`
+   wins:
+
+   ```bat
+   set "INVENTORY_MODE="
+   set "INVENTORY_BASE_URL="
+   set "NOTIFICATION_CONSUMER_ENABLED="
+   set "USER_SERVICE_TOKEN="
+   ```
+
+   Then start the stack and confirm the order-service really points at the
+   inventory service:
+
+   ```bat
+   docker compose up -d --build
+   docker compose exec order-service sh -c "env | grep INVENTORY"
+   ```
+
+   The output must show `INVENTORY_MODE=http` and
+   `INVENTORY_BASE_URL=http://inventory-service:8083`. If it shows
+   `127.0.0.1:...` or `stub`, a shell variable is still overriding `.env`;
+   clear it and run `docker compose up -d --force-recreate order-service`.
+   `docker compose restart` does **not** pick up new environment values.
 
 2. Give the notification service a user-service token (it calls
    `GET /api/users/customers/{id}`). Mint one and put it in `.env` as
