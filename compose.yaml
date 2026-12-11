@@ -10,6 +10,7 @@ services:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      - ./db-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 3s
@@ -21,6 +22,10 @@ services:
     command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-inMemory"]
     ports:
       - "127.0.0.1:${DYNAMODB_PORT:-8000}:8000"
+  elasticmq:
+    image: softwaremill/elasticmq-native:latest
+    ports:
+      - "127.0.0.1:${SQS_PORT:-9324}:9324"
   api-gateway:
     build: ../api-gateway
     ports:
@@ -58,6 +63,20 @@ services:
     build: ../order-service
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/orders
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-luxeretail}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-local-orders}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-x}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-x}
+      AWS_SQS_ENDPOINT: http://elasticmq:9324
+      AWS_SQS_ORDER_QUEUE: ${AWS_SQS_ORDER_QUEUE:-order-events}
+      OUTBOX_PUBLISHER_ENABLED: "true"
+      INVENTORY_MODE: ${INVENTORY_MODE:-stub}
+      INVENTORY_BASE_URL: ${INVENTORY_BASE_URL:-http://inventory-service:8083}
+    depends_on:
+      postgres:
+        condition: service_healthy
   notification-service:
     build: ../notification-service
     environment:
