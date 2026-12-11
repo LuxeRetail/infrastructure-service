@@ -1,4 +1,5 @@
 name: luxeretail
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -16,16 +17,19 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
+
   dynamodb:
     image: amazon/dynamodb-local:2.6.1
     working_dir: /home/dynamodblocal
     command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-inMemory"]
     ports:
       - "127.0.0.1:${DYNAMODB_PORT:-8000}:8000"
+
   elasticmq:
     image: softwaremill/elasticmq-native:latest
     ports:
       - "127.0.0.1:${SQS_PORT:-9324}:9324"
+
   api-gateway:
     build: ../api-gateway
     ports:
@@ -43,6 +47,7 @@ services:
       - inventory-service
       - order-service
       - notification-service
+
   user-service:
     build: ../user-service
     environment:
@@ -51,14 +56,17 @@ services:
       LOCAL_JWT_SECRET: ${LOCAL_JWT_SECRET:-luxe-retail-local-dev-jwt-secret-key-min-32-chars!!}
     depends_on:
       - dynamodb
+
   product-service:
     build: ../product-service
     environment:
       SPRING_PROFILES_ACTIVE: docker
+
   inventory-service:
     build: ../inventory-service
     environment:
       SPRING_PROFILES_ACTIVE: docker
+
   order-service:
     build: ../order-service
     environment:
@@ -78,9 +86,26 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+
   notification-service:
     build: ../notification-service
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-x}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-x}
+      DYNAMODB_ENDPOINT: http://dynamodb:8000
+      NOTIFICATION_TABLE: notification_deliveries
+      AWS_SQS_ENDPOINT: http://elasticmq:9324
+      AWS_SQS_ORDER_QUEUE: ${AWS_SQS_ORDER_QUEUE:-order-events}
+      USER_SERVICE_URL: http://user-service:8081
+      USER_SERVICE_TOKEN: ${USER_SERVICE_TOKEN:-}
+      LOCAL_JWT_SECRET: ${LOCAL_JWT_SECRET:-luxe-retail-local-dev-jwt-secret-key-min-32-chars!!}
+      NOTIFICATION_CONSUMER_ENABLED: ${NOTIFICATION_CONSUMER_ENABLED:-false}
+    depends_on:
+      - dynamodb
+      - elasticmq
+      - user-service
+
 volumes:
   postgres-data:
