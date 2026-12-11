@@ -74,6 +74,7 @@ services:
       OUTBOX_PUBLISHER_ENABLED: "true"
       INVENTORY_MODE: ${INVENTORY_MODE:-stub}
       INVENTORY_BASE_URL: ${INVENTORY_BASE_URL:-http://inventory-service:8083}
+      INVENTORY_STUB_REJECT_SKU: ${INVENTORY_STUB_REJECT_SKU:-}
     depends_on:
       postgres:
         condition: service_healthy
