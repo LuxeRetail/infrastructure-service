@@ -42,6 +42,10 @@ services:
     build: ../user-service
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      DYNAMODB_ENDPOINT: http://dynamodb:8000
+      LOCAL_JWT_SECRET: ${LOCAL_JWT_SECRET:-luxe-retail-local-dev-jwt-secret-key-min-32-chars!!}
+    depends_on:
+      - dynamodb
   product-service:
     build: ../product-service
     environment:
