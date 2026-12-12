@@ -84,9 +84,14 @@ services:
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-x}
       AWS_SQS_ENDPOINT: http://elasticmq:9324
       AWS_SQS_ORDER_QUEUE: ${AWS_SQS_ORDER_QUEUE:-order-events}
+      # Only needed when testing a real AWS endpoint with temporary credentials.
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
       OUTBOX_PUBLISHER_ENABLED: "true"
       INVENTORY_MODE: ${INVENTORY_MODE:-stub}
       INVENTORY_BASE_URL: ${INVENTORY_BASE_URL:-http://inventory-service:8083}
+      INVENTORY_SIGNING_ENABLED: ${INVENTORY_SIGNING_ENABLED:-false}
+      INVENTORY_SIGNING_REGION: ${INVENTORY_SIGNING_REGION:-ap-southeast-2}
+      INVENTORY_SIGNING_SERVICE: ${INVENTORY_SIGNING_SERVICE:-execute-api}
       INVENTORY_STUB_REJECT_SKU: ${INVENTORY_STUB_REJECT_SKU:-}
     depends_on:
       postgres:
