@@ -52,6 +52,32 @@ def eventually(operation, message, seconds=45):
 for service in ('user-service', 'product-service', 'inventory-service', 'order-service', 'notification-service'):
     check(call('GET', '/health/' + service)['status'] == 'UP', service + ' reachable through gateway')
 
+# Check running topology, not only YAML: distinct volumes and database-only networks.
+def container_details(service):
+    container_id = subprocess.check_output(['docker', 'compose', '--project-directory', str(infra),
+                                            'ps', '-q', service], text=True).strip()
+    if not container_id:
+        raise AssertionError('No running container for ' + service)
+    output = subprocess.check_output(['docker', 'inspect', '--format',
+                                     '{{json .NetworkSettings.Networks}}|{{json .Mounts}}', container_id], text=True)
+    networks, mounts = (json.loads(part) for part in output.strip().split('|'))
+    return set(networks), {mount['Name'] for mount in mounts if mount['Type'] == 'volume'}
+
+
+database_networks, database_volumes = {}, {}
+for owner in ('user', 'product', 'inventory', 'notification', 'order'):
+    db = 'postgres' if owner == 'order' else owner + '-db'
+    networks, volumes = container_details(db)
+    check(len(networks) == 1 and len(volumes) == 1, owner + ' database has one dedicated network and volume')
+    database_networks[owner] = next(iter(networks))
+    database_volumes[owner] = next(iter(volumes))
+check(len(set(database_volumes.values())) == 5 and len(set(database_networks.values())) == 5,
+      'all five databases use distinct persistent volumes and networks')
+for owner in database_networks:
+    networks, _ = container_details(owner + '-service')
+    joined = networks.intersection(database_networks.values())
+    check(joined == {database_networks[owner]}, owner + ' service joins only its own database network')
+
 token = call('POST', '/api/users/auth/dev-token', {'subject': 'integration-check', 'roles': ['ADMIN']})['accessToken']
 auth = {'Authorization': 'Bearer ' + token}
 stamp = uuid.uuid4().hex[:16]
@@ -162,10 +188,11 @@ if args.verify_restart:
         subprocess.run(['docker', 'compose', '--project-directory', str(infra), *arguments], check=True)
 
     print('Checking durable persistence across database and backend restarts...', flush=True)
+    databases = ['postgres', 'user-db', 'product-db', 'inventory-db', 'notification-db']
     compose('stop', *services)
     try:
-        compose('restart', 'postgres', 'dynamodb')
-        compose('up', '-d', '--wait', '--no-recreate', 'postgres', 'dynamodb')
+        compose('restart', *databases)
+        compose('up', '-d', '--wait', '--no-recreate', *databases)
     finally:
         compose('start', *services)
 

@@ -25,7 +25,7 @@ try {
     if (-not $SkipBuild) {
         Compose build api-gateway user-service product-service product-migrations inventory-service order-service notification-service
     }
-    Compose up -d --wait postgres dynamodb elasticmq
+    Compose up -d --wait postgres user-db product-db inventory-db notification-db elasticmq
     # Init SQL only runs on empty volumes; preserve old volumes and create only the missing database.
     $configuration = (& docker compose --project-directory $infra config --format json | ConvertFrom-Json)
     if ($LASTEXITCODE) { throw 'Cannot read Compose configuration' }
