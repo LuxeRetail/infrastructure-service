@@ -1,4 +1,5 @@
 name: luxeretail
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -10,17 +11,25 @@ services:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      - ./db-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 3s
       timeout: 3s
       retries: 20
+
   dynamodb:
     image: amazon/dynamodb-local:2.6.1
     working_dir: /home/dynamodblocal
     command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-inMemory"]
     ports:
       - "127.0.0.1:${DYNAMODB_PORT:-8000}:8000"
+
+  elasticmq:
+    image: softwaremill/elasticmq-native:latest
+    ports:
+      - "127.0.0.1:${SQS_PORT:-9324}:9324"
+
   api-gateway:
     build: ../api-gateway
     ports:
@@ -38,29 +47,70 @@ services:
       - inventory-service
       - order-service
       - notification-service
+
   user-service:
     build: ../user-service
     environment:
       SPRING_PROFILES_ACTIVE: docker
       DYNAMODB_ENDPOINT: http://dynamodb:8000
       LOCAL_JWT_SECRET: ${LOCAL_JWT_SECRET:-luxe-retail-local-dev-jwt-secret-key-min-32-chars!!}
+      LOCAL_JWT_TTL_SECONDS: ${LOCAL_JWT_TTL_SECONDS:-86400}
     depends_on:
       - dynamodb
+
   product-service:
     build: ../product-service
     environment:
       SPRING_PROFILES_ACTIVE: docker
+
   inventory-service:
     build: ../inventory-service
+    restart: on-failure
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      DYNAMODB_ENDPOINT: ${DYNAMODB_ENDPOINT:-http://dynamodb:8000}
+      INVENTORY_DEFAULT_LOCATION: ${INVENTORY_DEFAULT_LOCATION:-CMB-01}
+    depends_on:
+      - dynamodb
   order-service:
     build: ../order-service
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/orders
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-luxeretail}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-local-orders}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-x}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-x}
+      AWS_SQS_ENDPOINT: http://elasticmq:9324
+      AWS_SQS_ORDER_QUEUE: ${AWS_SQS_ORDER_QUEUE:-order-events}
+      OUTBOX_PUBLISHER_ENABLED: "true"
+      INVENTORY_MODE: ${INVENTORY_MODE:-stub}
+      INVENTORY_BASE_URL: ${INVENTORY_BASE_URL:-http://inventory-service:8083}
+      INVENTORY_STUB_REJECT_SKU: ${INVENTORY_STUB_REJECT_SKU:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   notification-service:
     build: ../notification-service
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      DYNAMODB_ENDPOINT: ${DYNAMODB_ENDPOINT:-http://dynamodb:8000}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-x}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-x}
+      NOTIFICATION_TABLE: notification_deliveries
+      AWS_SQS_ENDPOINT: http://elasticmq:9324
+      AWS_SQS_ORDER_QUEUE: ${AWS_SQS_ORDER_QUEUE:-order-events}
+      NOTIFICATION_CONSUMER_ENABLED: ${NOTIFICATION_CONSUMER_ENABLED:-false}
+      USER_SERVICE_URL: http://user-service:8081
+      USER_SERVICE_TOKEN: ${USER_SERVICE_TOKEN:-}
+      LOCAL_JWT_SECRET: ${LOCAL_JWT_SECRET:-luxe-retail-local-dev-jwt-secret-key-min-32-chars!!}
+    depends_on:
+      - dynamodb
+      - elasticmq
+      - user-service
+
 volumes:
   postgres-data:
