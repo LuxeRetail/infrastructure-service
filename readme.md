@@ -2,6 +2,9 @@
 
 Local development infrastructure for the LuxeRetail flash-sale project.
 
+For the current five-service startup and validation workflow, see [INTEGRATION.md](INTEGRATION.md).
+Run `.\tools\start-local.ps1`, then `python tools/integration-check.py`.
+
 ## Services
 
 | Service | Port | Purpose |
@@ -22,12 +25,8 @@ docker compose ps
 ```
 
 The first run creates the `orders` database and applies Flyway migrations.
-If the postgres volume already exists from an older schema, reset it once:
-
-```bash
-docker compose down -v
-docker compose up --build -d
-```
+For an existing PostgreSQL volume, the startup launcher creates only the missing `orders` database.
+It preserves existing data; do not delete volumes for this integration.
 
 ## Inspecting the outbox queue
 

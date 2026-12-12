@@ -1,0 +1,146 @@
+"""Local-only integration evidence. Python standard library; never sends real email."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--base-url', default='http://localhost:8080')
+args = parser.parse_args()
+base = args.base_url.rstrip('/')
+infra = Path(__file__).resolve().parent.parent
+
+
+def call(method, path, body=None, headers=None, expected=200):
+    request = urllib.request.Request(base + path, json.dumps(body).encode() if body is not None else None,
+                                     {'Content-Type': 'application/json', **(headers or {})}, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=25) as response:
+            code, content = response.status, response.read()
+    except urllib.error.HTTPError as error:
+        code, content = error.code, error.read()
+    if code != expected:
+        raise AssertionError(f'{method} {path}: expected {expected}, received {code}: {content.decode()[:400]}')
+    return json.loads(content) if content else None
+
+
+def check(condition, message):
+    if not condition:
+        raise AssertionError(message)
+    print('PASS', message, flush=True)
+
+
+def eventually(operation, message, seconds=45):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        result = operation()
+        if result:
+            print('PASS', message, flush=True)
+            return result
+        time.sleep(1)
+    raise AssertionError('Timed out: ' + message)
+
+
+for service in ('user-service', 'product-service', 'inventory-service', 'order-service', 'notification-service'):
+    check(call('GET', '/health/' + service)['status'] == 'UP', service + ' reachable through gateway')
+
+token = call('POST', '/api/users/auth/dev-token', {'subject': 'integration-check', 'roles': ['ADMIN']})['accessToken']
+auth = {'Authorization': 'Bearer ' + token}
+stamp = uuid.uuid4().hex[:16]
+customer = call('POST', '/api/users/customers', {'firstName': 'Integration', 'lastName': 'Check',
+                'contactEmail': f'integration-{stamp}@luxeretail.local', 'locale': 'en-US'}, auth, 201)
+employee = call('POST', '/api/users/employees', {'employeeNumber': 'INT-' + stamp, 'firstName': 'Integration',
+                'lastName': 'Employee', 'workEmail': f'employee-{stamp}@luxeretail.local'}, auth, 201)
+category = call('POST', '/api/products/categories', {'name': 'Integration category', 'slug': 'integration-' + stamp,
+                'employeeId': employee['employeeId']}, expected=201)['categoryId']
+call('PUT', f'/api/products/categories/{category}/status', {'status': 'ACTIVE'}, expected=204)
+product = call('POST', '/api/products', {'categoryId': category, 'name': 'Integration headphones',
+                'slug': 'headphones-' + stamp, 'employeeId': employee['employeeId']}, expected=201)['productId']
+sku = 'INT-' + stamp
+call('POST', f'/api/products/{product}/variants', {'sku': sku, 'variantName': 'Black', 'optionValues': {'color': 'Black'},
+     'unitPriceMinor': 4999, 'currency': 'USD'}, expected=201)
+call('PUT', f'/api/products/{product}/variants/{sku}/status', {'status': 'ACTIVE'}, expected=204)
+call('PUT', f'/api/products/{product}/status', {'status': 'ACTIVE'}, expected=204)
+catalog = call('GET', '/api/products/variants/' + sku)
+check(call('GET', '/api/products/' + product)['createdByEmployeeId'] == employee['employeeId'],
+      'catalog creator references the employee created in User Service')
+
+# Every run owns a unique SKU; never overwrite another developer's stock.
+location = 'CMB-01'
+call('PUT', '/api/inventory/locations/' + location, {'name': 'Colombo Warehouse', 'countryCode': 'LK',
+     'timezone': 'Asia/Colombo'})
+stock_path = f'/api/inventory/stock/{sku}/{location}'
+call('PUT', stock_path, {'onHandQty': 5, 'expectedVersion': 0})
+
+# Deliberately submit forged names/prices; Order must resolve its own Product snapshot.
+body = {'currency': catalog['currency'], 'items': [{'sku': sku, 'productId': product,
+        'productName': 'FORGED NAME', 'unitPriceMinor': 1, 'quantity': 2}],
+        'shippingAddress': {'recipientName': 'Integration Customer', 'line1': '12 Galle Road',
+        'city': 'Colombo', 'postalCode': '00100', 'countryCode': 'LK'}}
+headers = {'X-Customer-Id': customer['customerId'], 'Idempotency-Key': 'integration-' + stamp}
+bad_sku = json.loads(json.dumps(body))
+bad_sku['items'][0]['sku'] = 'MISSING-' + stamp
+call('POST', '/api/orders', bad_sku, {**headers, 'Idempotency-Key': 'missing-sku-' + stamp}, 409)
+call('POST', '/api/orders', body, {**headers, 'X-Customer-Id': 'missing-customer', 'Idempotency-Key': 'missing-customer-' + stamp}, 404)
+wrong_currency = {**body, 'currency': 'LKR'}
+call('POST', '/api/orders', wrong_currency, {**headers, 'Idempotency-Key': 'wrong-currency-' + stamp}, 400)
+print('PASS Order rejected unknown SKU, missing customer and currency mismatch', flush=True)
+order = call('POST', '/api/orders', body, headers, 201)
+order_id = str(uuid.UUID(order['orderId']))  # Validate before using the identifier in evidence SQL.
+check(order['status'] == 'RESERVED', 'Order reserved real Inventory stock')
+check(order['totalMinor'] == 9998 and order['items'][0]['productName'] == catalog['productName'], 'Order independently resolved Product price; client tampering ignored')
+check(call('GET', stock_path)['availableQty'] == 3, 'stock availability decreased 5 -> 3')
+call('PUT', f'/api/products/{product}/variants/{sku}/price', {'unitPriceMinor': 6500, 'currency': 'USD'}, expected=204)
+replay = call('POST', '/api/orders', body, headers)
+check(replay['totalMinor'] == 9998, 'idempotent replay preserves stored price after Product price changes')
+check(replay['orderId'] == order_id and call('GET', stock_path)['availableQty'] == 3,
+      'idempotent checkout does not reserve stock twice')
+
+
+def events():
+    # Use the container's configured database user, without printing credentials.
+    sql = f"select event_id || '|' || event_type || '|' || (published_at is not null)::text from order_outbox where order_id='{order_id}';"
+    command = ['docker', 'compose', '--project-directory', str(infra), 'exec', '-T', 'postgres', 'sh', '-c',
+               'exec psql -U "$POSTGRES_USER" -d orders -tA -c "$1"', 'sh', sql]
+    result = subprocess.run(command, capture_output=True, text=True, check=True)
+    return [line.strip().split('|') for line in result.stdout.splitlines() if '|' in line]
+
+
+def published(types):
+    rows = events()
+    return rows if all(any(row[1] == kind and row[2] == 'true' for row in rows) for kind in types) else None
+
+
+rows = eventually(lambda: published(('OrderCreated', 'OrderReserved')), 'Order outbox published Created + Reserved to SQS')
+
+
+def sent(event_id):
+    deliveries = call('GET', '/api/notifications/events/' + event_id, headers=auth)
+    return any(delivery['status'] == 'SENT' for delivery in deliveries)
+
+
+for event_id, kind, _ in rows:
+    if kind in ('OrderCreated', 'OrderReserved'):
+        eventually(lambda event_id=event_id: sent(event_id), kind + ' notification persisted as SENT (simulated email)')
+
+cancel = call('POST', '/api/orders/' + order_id + '/cancel?reason=integration-check')
+check(cancel['status'] == 'CANCELLED', 'Order cancellation succeeded')
+check(call('GET', stock_path)['availableQty'] == 5, 'compensation released stock 3 -> 5')
+rows = eventually(lambda: published(('OrderCancelled',)), 'OrderCancelled published to SQS')
+cancel_id = next(row[0] for row in rows if row[1] == 'OrderCancelled')
+eventually(lambda: sent(cancel_id), 'OrderCancelled notification persisted as SENT')
+
+# Boundary validation and authentication must survive routing.
+call('POST', '/api/products', {}, expected=400)
+call('PUT', stock_path, {'onHandQty': -1, 'expectedVersion': 0}, expected=400)
+call('POST', '/api/orders', {}, headers, expected=400)
+call('POST', '/api/users/customers', {}, auth, expected=400)
+call('GET', '/api/users/customers', expected=401)
+call('GET', '/api/notifications/events/' + cancel_id, expected=401)
+print('PASS invalid input and missing authentication rejected through gateway', flush=True)
+print('RESULT: ALL FIVE SERVICES CONNECTED; CHECKS PASSED', flush=True)
+print(f'Evidence: orderId={order_id} customerId={customer["customerId"]} productId={product} sku={sku}', flush=True)

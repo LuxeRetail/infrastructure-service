@@ -57,6 +57,16 @@ services:
     ports:
       - "127.0.0.1:${SQS_PORT:-9324}:9324"
 
+  adminer:
+    profiles: [db-ui]
+    image: adminer:5
+    environment:
+      ADMINER_DEFAULT_SERVER: postgres
+    ports:
+      - "127.0.0.1:${POSTGRES_UI_PORT:-8086}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
   api-gateway:
     build: ../api-gateway
     ports:
@@ -118,6 +128,9 @@ services:
       AWS_SQS_ENDPOINT: http://elasticmq:9324
       AWS_SQS_ORDER_QUEUE: ${AWS_SQS_ORDER_QUEUE:-order-events}
       OUTBOX_PUBLISHER_ENABLED: "true"
+      PRODUCT_BASE_URL: http://product-service:8082
+      USER_SERVICE_URL: http://user-service:8081
+      USER_SERVICE_TOKEN: ${USER_SERVICE_TOKEN:-}
       INVENTORY_MODE: ${INVENTORY_MODE:-http}
       INVENTORY_BASE_URL: ${INVENTORY_BASE_URL:-http://inventory-service:8083}
       INVENTORY_STUB_REJECT_SKU: ${INVENTORY_STUB_REJECT_SKU:-}

@@ -1,0 +1,46 @@
+@baseUrl = http://localhost:8080
+
+### Gateway
+GET {{baseUrl}}/actuator/health
+
+### User
+GET {{baseUrl}}/health/user-service
+
+### Product
+GET {{baseUrl}}/health/product-service
+
+### Inventory
+GET {{baseUrl}}/health/inventory-service
+
+### Order
+GET {{baseUrl}}/health/order-service
+
+### Notification
+GET {{baseUrl}}/health/notification-service
+
+### Local-only token for manual API testing
+# @name localAuth
+POST {{baseUrl}}/api/users/auth/dev-token
+Content-Type: application/json
+
+{"subject":"local-integration","roles":["ADMIN"]}
+
+### Protected customer list
+GET {{baseUrl}}/api/users/customers
+Authorization: Bearer {{localAuth.response.body.$.accessToken}}
+
+### Product validation (expected 400)
+POST {{baseUrl}}/api/products
+Content-Type: application/json
+
+{}
+
+### Order validation (expected 400)
+POST {{baseUrl}}/api/orders
+X-Customer-Id: invalid-demo
+Content-Type: application/json
+
+{}
+
+### Full checkout, SQS and compensation evidence
+# Run python tools/integration-check.py; it creates a unique test SKU for each run.
