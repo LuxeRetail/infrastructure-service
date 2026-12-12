@@ -1,5 +1,22 @@
 name: luxeretail
 
+
+x-dynamodb: &dynamodb
+  image: amazon/dynamodb-local:2.6.1
+  working_dir: /home/dynamodblocal
+  command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-dbPath", "/tmp"]
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "curl", "--silent", "--output", "/dev/null", "--max-time", "2", "http://127.0.0.1:8000"]
+    interval: 3s
+    timeout: 3s
+    retries: 40
+    start_period: 5s
+
+x-dynamodb-admin: &dynamodb-admin
+  profiles: [db-ui]
+  image: aaronshaf/dynamodb-admin:5.3.4
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -11,25 +28,135 @@ services:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      - ./db-init:/docker-entrypoint-initdb.d:ro
+      - ../order-service/db-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 3s
       timeout: 3s
       retries: 20
+    networks: [order-data]
 
-  dynamodb:
-    image: amazon/dynamodb-local:2.6.1
-    working_dir: /home/dynamodblocal
-    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-inMemory"]
+  user-db:
+    <<: *dynamodb
+    volumes:
+      - user-db-data:/tmp
     ports:
-      - "127.0.0.1:${DYNAMODB_PORT:-8000}:8000"
+      - "127.0.0.1:${USER_DB_PORT:-8002}:8000"
+    networks: [user-data]
+
+  product-db:
+    <<: *dynamodb
+    volumes:
+      - product-db-data:/tmp
+    ports:
+      - "127.0.0.1:${PRODUCT_DB_PORT:-8000}:8000"
+    networks: [product-data]
+
+  inventory-db:
+    <<: *dynamodb
+    volumes:
+      - inventory-db-data:/tmp
+    ports:
+      - "127.0.0.1:${INVENTORY_DB_PORT:-8003}:8000"
+    networks: [inventory-data]
+
+  notification-db:
+    <<: *dynamodb
+    volumes:
+      - notification-db-data:/tmp
+    ports:
+      - "127.0.0.1:${NOTIFICATION_DB_PORT:-8004}:8000"
+    networks: [notification-data]
+
+  product-migrations:
+    profiles: [db-migrations]
+    build: ../product-service
+    depends_on:
+      product-db:
+        condition: service_healthy
+    environment:
+      DYNAMODB_LOCAL_ENDPOINT: http://product-db:8000
+      AWS_REGION: us-east-1
+      CATEGORY_TABLE_NAME: ${CATEGORY_TABLE_NAME:-categories}
+    entrypoint: ["java", "-jar", "/app/app.jar", "--migrate"]
+    command: ["status"]
+    networks: [product-data]
+
+  user-db-admin:
+    <<: *dynamodb-admin
+    depends_on:
+      user-db:
+        condition: service_healthy
+    environment:
+      DYNAMO_ENDPOINT: http://user-db:8000
+      AWS_ACCESS_KEY_ID: local
+      AWS_SECRET_ACCESS_KEY: local
+      AWS_REGION: us-east-1
+    ports:
+      - "127.0.0.1:${USER_DB_UI_PORT:-8012}:8001"
+    networks: [user-data]
+
+  product-db-admin:
+    <<: *dynamodb-admin
+    depends_on:
+      product-db:
+        condition: service_healthy
+    environment:
+      DYNAMO_ENDPOINT: http://product-db:8000
+      AWS_ACCESS_KEY_ID: local
+      AWS_SECRET_ACCESS_KEY: local
+      AWS_REGION: us-east-1
+    ports:
+      - "127.0.0.1:${PRODUCT_DB_UI_PORT:-8001}:8001"
+    networks: [product-data]
+
+  inventory-db-admin:
+    <<: *dynamodb-admin
+    depends_on:
+      inventory-db:
+        condition: service_healthy
+    environment:
+      DYNAMO_ENDPOINT: http://inventory-db:8000
+      AWS_ACCESS_KEY_ID: local
+      AWS_SECRET_ACCESS_KEY: local
+      AWS_REGION: us-east-1
+    ports:
+      - "127.0.0.1:${INVENTORY_DB_UI_PORT:-8013}:8001"
+    networks: [inventory-data]
+
+  notification-db-admin:
+    <<: *dynamodb-admin
+    depends_on:
+      notification-db:
+        condition: service_healthy
+    environment:
+      DYNAMO_ENDPOINT: http://notification-db:8000
+      AWS_ACCESS_KEY_ID: local
+      AWS_SECRET_ACCESS_KEY: local
+      AWS_REGION: us-east-1
+    ports:
+      - "127.0.0.1:${NOTIFICATION_DB_UI_PORT:-8014}:8001"
+    networks: [notification-data]
 
   elasticmq:
-    image: softwaremill/elasticmq-native:latest
+    image: softwaremill/elasticmq-native:1.7.1@sha256:e4580ab9ad1bd5cd37b4ba04911bc5ccc8cd2d9ab4de56ece65acee71c24e05c
+    volumes:
+      - ./elasticmq.conf:/opt/elasticmq.conf:ro
+      - queue-data:/data
     ports:
       - "127.0.0.1:${SQS_PORT:-9324}:9324"
 
+  adminer:
+    profiles: [db-ui]
+    image: adminer:5
+    environment:
+      ADMINER_DEFAULT_SERVER: postgres
+    ports:
+      - "127.0.0.1:${POSTGRES_UI_PORT:-8086}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [order-data]
   api-gateway:
     build: ../api-gateway
     ports:
@@ -52,30 +179,57 @@ services:
     build: ../user-service
     environment:
       SPRING_PROFILES_ACTIVE: docker
-      DYNAMODB_ENDPOINT: http://dynamodb:8000
+      JAVA_TOOL_OPTIONS: "-Djava.security.properties=/app/dns.security"
+      DYNAMODB_ENDPOINT: http://user-db:8000
       LOCAL_JWT_SECRET: ${LOCAL_JWT_SECRET:-luxe-retail-local-dev-jwt-secret-key-min-32-chars!!}
       LOCAL_JWT_TTL_SECONDS: ${LOCAL_JWT_TTL_SECONDS:-86400}
     depends_on:
-      - dynamodb
+      user-db:
+        condition: service_healthy
+
+    volumes:
+      - ./dns.security:/app/dns.security:ro
+    networks: [default, user-data]
 
   product-service:
     build: ../product-service
+    depends_on:
+      product-db:
+        condition: service_healthy
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      JAVA_TOOL_OPTIONS: "-Djava.security.properties=/app/dns.security"
+      DYNAMODB_LOCAL_ENDPOINT: http://product-db:8000
+      USER_SERVICE_URL: http://user-service:8081
+      USER_SERVICE_TOKEN: ${PRODUCT_USER_SERVICE_TOKEN:-}
+      CATEGORY_TABLE_NAME: ${CATEGORY_TABLE_NAME:-categories}
+    ports:
+      - "127.0.0.1:${PRODUCT_DYNAMODB_PORT:-8083}:8082"
+    volumes:
+      - ./dns.security:/app/dns.security:ro
+    networks: [default, product-data]
 
   inventory-service:
     build: ../inventory-service
     restart: on-failure
     environment:
       SPRING_PROFILES_ACTIVE: docker
-      DYNAMODB_ENDPOINT: ${DYNAMODB_ENDPOINT:-http://dynamodb:8000}
+      JAVA_TOOL_OPTIONS: "-Djava.security.properties=/app/dns.security"
+      DYNAMODB_ENDPOINT: http://inventory-db:8000
+      PRODUCT_BASE_URL: http://product-service:8082
       INVENTORY_DEFAULT_LOCATION: ${INVENTORY_DEFAULT_LOCATION:-CMB-01}
     depends_on:
-      - dynamodb
+      inventory-db:
+        condition: service_healthy
+    volumes:
+      - ./dns.security:/app/dns.security:ro
+    networks: [default, inventory-data]
+
   order-service:
     build: ../order-service
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      JAVA_TOOL_OPTIONS: "-Djava.security.properties=/app/dns.security"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/orders
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-luxeretail}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-local-orders}
@@ -87,7 +241,10 @@ services:
       # Only needed when testing a real AWS endpoint with temporary credentials.
       AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
       OUTBOX_PUBLISHER_ENABLED: "true"
-      INVENTORY_MODE: ${INVENTORY_MODE:-stub}
+      PRODUCT_BASE_URL: http://product-service:8082
+      USER_SERVICE_URL: http://user-service:8081
+      USER_SERVICE_TOKEN: ${ORDER_USER_SERVICE_TOKEN:-}
+      INVENTORY_MODE: ${INVENTORY_MODE:-http}
       INVENTORY_BASE_URL: ${INVENTORY_BASE_URL:-http://inventory-service:8083}
       INVENTORY_SIGNING_ENABLED: ${INVENTORY_SIGNING_ENABLED:-false}
       INVENTORY_SIGNING_REGION: ${INVENTORY_SIGNING_REGION:-ap-southeast-2}
@@ -96,12 +253,20 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      elasticmq:
+        condition: service_started
+      inventory-service:
+        condition: service_started
+    volumes:
+      - ./dns.security:/app/dns.security:ro
+    networks: [default, order-data]
 
   notification-service:
     build: ../notification-service
     environment:
       SPRING_PROFILES_ACTIVE: docker
-      DYNAMODB_ENDPOINT: ${DYNAMODB_ENDPOINT:-http://dynamodb:8000}
+      JAVA_TOOL_OPTIONS: "-Djava.security.properties=/app/dns.security"
+      DYNAMODB_ENDPOINT: http://notification-db:8000
       AWS_REGION: ${AWS_REGION:-us-east-1}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-x}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-x}
@@ -110,12 +275,36 @@ services:
       AWS_SQS_ORDER_QUEUE: ${AWS_SQS_ORDER_QUEUE:-order-events}
       NOTIFICATION_CONSUMER_ENABLED: ${NOTIFICATION_CONSUMER_ENABLED:-false}
       USER_SERVICE_URL: http://user-service:8081
-      USER_SERVICE_TOKEN: ${USER_SERVICE_TOKEN:-}
+      USER_SERVICE_TOKEN: ${NOTIFICATION_USER_SERVICE_TOKEN:-}
       LOCAL_JWT_SECRET: ${LOCAL_JWT_SECRET:-luxe-retail-local-dev-jwt-secret-key-min-32-chars!!}
     depends_on:
-      - dynamodb
-      - elasticmq
-      - user-service
+      notification-db:
+        condition: service_healthy
+      elasticmq:
+        condition: service_started
+      user-service:
+        condition: service_started
+
+    volumes:
+      - ./dns.security:/app/dns.security:ro
+    networks: [default, notification-data]
 
 volumes:
+  queue-data:
   postgres-data:
+  user-db-data:
+  product-db-data:
+  inventory-db-data:
+  notification-db-data:
+
+networks:
+  order-data:
+    driver: bridge
+  user-data:
+    driver: bridge
+  product-data:
+    driver: bridge
+  inventory-data:
+    driver: bridge
+  notification-data:
+    driver: bridge

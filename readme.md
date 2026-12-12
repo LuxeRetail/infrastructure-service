@@ -2,12 +2,18 @@
 
 Local development infrastructure for the LuxeRetail flash-sale project.
 
+The local stack gives each service its own database and persistent volume.
+Run `.\tools\start-local.ps1`, then `python tools/integration-check.py`.
+
 ## Services
 
 | Service | Port | Purpose |
 |---|---|---|
 | postgres | 5432 | order-service database (`orders`) |
-| dynamodb | 8000 | DynamoDB Local (customer/product/inventory/notification) |
+| user-db | 8002 | User-only DynamoDB Local |
+| product-db | 8000 | Product-only DynamoDB Local |
+| inventory-db | 8003 | Inventory-only DynamoDB Local |
+| notification-db | 8004 | Notification-only DynamoDB Local |
 | elasticmq | 9324 | SQS-compatible queue (outbox events) |
 | api-gateway | 8080 | single entry point for all REST APIs |
 
@@ -21,13 +27,10 @@ docker compose up --build -d
 docker compose ps
 ```
 
-The first run creates the `orders` database and applies Flyway migrations.
-If the postgres volume already exists from an older schema, reset it once:
-
-```bash
-docker compose down -v
-docker compose up --build -d
-```
+On a fresh volume, PostgreSQL runs Order's `../order-service/db-init/01-create-databases.sql`
+to create the `orders` database. Order Service then applies its own Flyway migrations.
+For an existing PostgreSQL volume, the startup launcher creates only the missing `orders` database.
+It preserves existing data; do not delete volumes for this integration.
 
 ## Inspecting the outbox queue
 
@@ -149,3 +152,41 @@ order -> inventory reservation -> transactional outbox -> SQS -> notification ->
 docker compose exec postgres psql -U luxeretail -d orders -c "select order_number, status from orders;"
 docker compose exec postgres psql -U luxeretail -d orders -c "select event_type, published_at from order_outbox;"
 ```
+
+## Separate service databases
+
+Each NoSQL service has an independent DynamoDB Local container and named volume:
+`user-db-data`, `product-db-data`, `inventory-db-data`, and `notification-db-data`.
+Each database sits on its own Docker bridge network; only its owning application,
+its database browser and (for Product) its migration runner join that network.
+Services still communicate by HTTP/events over the application network. Order keeps
+its `orders` PostgreSQL database. The gateway has no database.
+
+Run `docker compose --profile db-ui up -d user-db-admin product-db-admin inventory-db-admin notification-db-admin`
+to open separate database browsers: User http://localhost:8012, Product http://localhost:8001,
+Inventory http://localhost:8013 and Notification http://localhost:8014.
+
+Existing local data was migrated to the service-owned databases and record contents
+were verified before retiring the shared database. The normal Compose stack contains
+only the four independent DynamoDB instances and Order's PostgreSQL instance.
+
+Verified on 12 December 2026: 172 existing records across 16 tables were copied and
+compared before retiring the shared database. The full gateway checkout/cancellation
+check passed with separate volume/network checks and database/backend restarts.
+Evidence order: `bed7bbab-54d0-4ee4-807c-3100c1c9b5ac`.
+
+## Communication regression checks
+
+`tools/start-local.ps1` configures distinct read-only SERVICE identities for Product,
+Order and Notification. Their tokens are supplied as `PRODUCT_USER_SERVICE_TOKEN`,
+`ORDER_USER_SERVICE_TOKEN` and `NOTIFICATION_USER_SERVICE_TOKEN` in Compose.
+Rerun the launcher when the local tokens expire; production credential renewal is external.
+
+The broker uses `elasticmq.conf` plus a separate `queue-data` volume for persistent local messages.
+Order's V4 Flyway migration adds durable outbox retry scheduling. Notification quarantines terminal
+messages before source acknowledgement, with delayed retries and broker DLQ fallback.
+
+After startup, run `python tools/communication-check.py` (`boto3` required). It checks missing/inactive
+references, least-privilege service reads, dependency outages, persistent broker messages, outbox
+recovery, malformed/duplicate events, dead-letter handling and concurrent reserve/cancel compensation.
+These are local checks; simulated email does not verify SES delivery.
