@@ -10,12 +10,14 @@ import uuid
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--base-url', default='http://localhost:8080')
+parser.add_argument('--verify-restart', action='store_true',
+                    help='Restart local databases and backend services to verify durable data (brief downtime)')
 args = parser.parse_args()
 base = args.base_url.rstrip('/')
 infra = Path(__file__).resolve().parent.parent
 
 
-def call(method, path, body=None, headers=None, expected=200):
+def call(method, path, body=None, headers=None, expected=200, missing_ok=False):
     request = urllib.request.Request(base + path, json.dumps(body).encode() if body is not None else None,
                                      {'Content-Type': 'application/json', **(headers or {})}, method=method)
     try:
@@ -23,6 +25,8 @@ def call(method, path, body=None, headers=None, expected=200):
             code, content = response.status, response.read()
     except urllib.error.HTTPError as error:
         code, content = error.code, error.read()
+    if code == 404 and missing_ok:
+        return None
     if code != expected:
         raise AssertionError(f'{method} {path}: expected {expected}, received {code}: {content.decode()[:400]}')
     return json.loads(content) if content else None
@@ -75,6 +79,15 @@ call('PUT', '/api/inventory/locations/' + location, {'name': 'Colombo Warehouse'
      'timezone': 'Asia/Colombo'})
 stock_path = f'/api/inventory/stock/{sku}/{location}'
 call('PUT', stock_path, {'onHandQty': 5, 'expectedVersion': 0})
+initial_stock = call('GET', stock_path)
+call('PUT', stock_path, {'onHandQty': 99, 'expectedVersion': 0}, expected=409)
+check(call('GET', stock_path) == initial_stock, 'stale stock update rejected without changing persisted data')
+
+# A failed multi-item transaction must not hold any units of the available SKU.
+call('POST', '/api/inventory/reservations', {'orderId': 'atomic-' + stamp,
+     'idempotencyKey': 'atomic-' + stamp,
+     'items': [{'sku': sku, 'quantity': 1}, {'sku': 'MISSING-' + stamp, 'quantity': 1}]}, expected=409)
+check(call('GET', stock_path) == initial_stock, 'unavailable cart rejected without partially reserving stock')
 
 # Deliberately submit forged names/prices; Order must resolve its own Product snapshot.
 body = {'currency': catalog['currency'], 'items': [{'sku': sku, 'productId': product,
@@ -94,6 +107,9 @@ order_id = str(uuid.UUID(order['orderId']))  # Validate before using the identif
 check(order['status'] == 'RESERVED', 'Order reserved real Inventory stock')
 check(order['totalMinor'] == 9998 and order['items'][0]['productName'] == catalog['productName'], 'Order independently resolved Product price; client tampering ignored')
 check(call('GET', stock_path)['availableQty'] == 3, 'stock availability decreased 5 -> 3')
+reserved_stock = call('GET', stock_path)
+call('PUT', stock_path, {'onHandQty': 1, 'expectedVersion': reserved_stock['version']}, expected=409)
+check(call('GET', stock_path) == reserved_stock, 'stock adjustment cannot remove reserved units')
 call('PUT', f'/api/products/{product}/variants/{sku}/price', {'unitPriceMinor': 6500, 'currency': 'USD'}, expected=204)
 replay = call('POST', '/api/orders', body, headers)
 check(replay['totalMinor'] == 9998, 'idempotent replay preserves stored price after Product price changes')
@@ -119,8 +135,8 @@ rows = eventually(lambda: published(('OrderCreated', 'OrderReserved')), 'Order o
 
 
 def sent(event_id):
-    deliveries = call('GET', '/api/notifications/events/' + event_id, headers=auth)
-    return any(delivery['status'] == 'SENT' for delivery in deliveries)
+    deliveries = call('GET', '/api/notifications/events/' + event_id, headers=auth, missing_ok=True)
+    return any(delivery['status'] == 'SENT' for delivery in (deliveries or []))
 
 
 for event_id, kind, _ in rows:
@@ -133,6 +149,43 @@ check(call('GET', stock_path)['availableQty'] == 5, 'compensation released stock
 rows = eventually(lambda: published(('OrderCancelled',)), 'OrderCancelled published to SQS')
 cancel_id = next(row[0] for row in rows if row[1] == 'OrderCancelled')
 eventually(lambda: sent(cancel_id), 'OrderCancelled notification persisted as SENT')
+released_stock = call('GET', stock_path)
+call('POST', '/api/orders/' + order_id + '/cancel?reason=integration-check')
+check(call('GET', stock_path) == released_stock, 'repeated cancellation does not release stock twice')
+
+if args.verify_restart:
+    # Restart existing containers, preserving configuration and named volumes.
+    # Stop clients first so database downtime cannot interrupt a delivery in flight.
+    services = ['user-service', 'product-service', 'inventory-service', 'order-service', 'notification-service']
+
+    def compose(*arguments):
+        subprocess.run(['docker', 'compose', '--project-directory', str(infra), *arguments], check=True)
+
+    print('Checking durable persistence across database and backend restarts...', flush=True)
+    compose('stop', *services)
+    try:
+        compose('restart', 'postgres', 'dynamodb')
+        compose('up', '-d', '--wait', '--no-recreate', 'postgres', 'dynamodb')
+    finally:
+        compose('start', *services)
+
+    def healthy(service):
+        try:
+            return call('GET', '/health/' + service)['status'] == 'UP'
+        except (AssertionError, urllib.error.URLError, TimeoutError):
+            return False
+
+    for service in services:
+        eventually(lambda service=service: healthy(service), service + ' healthy after restart', seconds=120)
+    check(call('GET', '/api/products/variants/' + sku)['unitPriceMinor'] == 6500,
+          'updated Product price survived database and service restarts')
+    check(call('GET', stock_path) == released_stock, 'Inventory quantities and version survived database and service restarts')
+    stored_order = call('GET', '/api/orders/' + order_id)
+    check(stored_order['status'] == 'CANCELLED' and stored_order['totalMinor'] == 9998,
+          'Order status and original price snapshot survived database and service restarts')
+    check(call('GET', '/api/users/customers/' + customer['customerId'], headers=auth)['customerId'] == customer['customerId'],
+          'User customer survived database and service restarts')
+    check(sent(cancel_id), 'Notification delivery survived database and service restarts')
 
 # Boundary validation and authentication must survive routing.
 call('POST', '/api/products', {}, expected=400)

@@ -7,6 +7,18 @@ From infrastructure-service in PowerShell, with Docker Desktop running:
 python tools/integration-check.py
 ```
 
+To also verify that saved data survives a database and backend restart:
+
+```powershell
+python tools/integration-check.py --base-url http://127.0.0.1:8080 --verify-restart
+```
+
+This option briefly stops the five backend services, restarts PostgreSQL and DynamoDB,
+then starts the backends and checks their saved records through the gateway. Existing
+containers, environment settings and named volumes are preserved. The default check does not restart anything.
+Compose waits for DynamoDB's HTTP readiness before starting services that initialize tables.
+The gateway's Docker profile refreshes DNS entries within five seconds to follow changed container addresses.
+
 After the first successful build, use `.\tools\start-local.ps1 -SkipBuild`.
 The startup command can take several minutes on the first build. It runs Maven tests inside Docker.
 Python 3 is needed only for the integration check. No Java/Maven installation is needed on the host.
@@ -68,6 +80,10 @@ It uses a unique SKU and never resets existing stock. It upserts the demo wareho
 8. Cancelling the order releases stock back to 5 and produces an OrderCancelled notification.
 9. Invalid User/Product/Inventory/Order requests return 400 through the gateway;
    User and Notification protected endpoints reject missing authentication.
+10. Stale stock versions, adjustments below reserved quantities and unavailable multi-item carts
+    are rejected without changing stock. Repeated cancellation does not release units twice.
+11. With `--verify-restart`, updated Product prices, Inventory quantities/versions, cancelled Order
+    snapshots, User customer records and Notification deliveries survive database/backend restarts.
 
 ## Current limits and next integration work
 
