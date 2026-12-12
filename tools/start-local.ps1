@@ -1,8 +1,8 @@
-param([switch]$SkipBuild, [string]$BaseUrl = 'http://localhost:8080')
+param([switch]$SkipBuild, [switch]$SkipFrontend, [string]$BaseUrl = 'http://localhost:8080')
 $ErrorActionPreference = 'Stop'
 $infra = Split-Path $PSScriptRoot -Parent
 $saved = @{}
-foreach ($name in @('INVENTORY_MODE', 'NOTIFICATION_CONSUMER_ENABLED', 'PRODUCT_USER_SERVICE_TOKEN', 'ORDER_USER_SERVICE_TOKEN', 'NOTIFICATION_USER_SERVICE_TOKEN')) {
+foreach ($name in @('INVENTORY_MODE', 'INVENTORY_BASE_URL', 'INVENTORY_SIGNING_ENABLED', 'NOTIFICATION_CONSUMER_ENABLED', 'PRODUCT_USER_SERVICE_TOKEN', 'ORDER_USER_SERVICE_TOKEN', 'NOTIFICATION_USER_SERVICE_TOKEN')) {
     $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 function Compose {
@@ -20,10 +20,23 @@ function Wait-Health([string]$path) {
     }
     throw "Timed out waiting for $BaseUrl$path; inspect docker compose logs"
 }
+function Wait-Ok([string]$url) {
+    $deadline = (Get-Date).AddSeconds(180)
+    while ((Get-Date) -lt $deadline) {
+        try {
+            $health = Invoke-RestMethod $url -TimeoutSec 4
+            if ($health.status -eq 'ok') { Write-Host "UP $url"; return }
+        } catch { }
+        Start-Sleep -Seconds 1
+    }
+    throw "Timed out waiting for $url; inspect docker compose logs"
+}
 try {
     Compose config --quiet
     if (-not $SkipBuild) {
-        Compose build api-gateway user-service product-service product-migrations inventory-service order-service notification-service
+        $build = @('api-gateway', 'user-service', 'product-service', 'product-migrations', 'inventory-service', 'order-service', 'notification-service')
+        if (-not $SkipFrontend) { $build += 'frontend' }
+        Compose build @build
     }
     Compose up -d --wait postgres user-db product-db inventory-db notification-db elasticmq
     # Init SQL only runs on empty volumes; preserve old volumes and create only the missing database.
@@ -34,6 +47,11 @@ try {
     if (-not ($exists -match '1')) { Compose exec -T postgres createdb -U $dbUser orders }
     Compose run --rm --no-deps product-migrations up
     $env:INVENTORY_MODE = 'http'
+    # Pin the local stack to the local inventory service. A stale INVENTORY_BASE_URL
+    # or signing flag from a shell session would otherwise send checkouts to the
+    # AWS API Gateway (or fail SigV4) and produce split-brain stock.
+    $env:INVENTORY_BASE_URL = 'http://inventory-service:8083'
+    $env:INVENTORY_SIGNING_ENABLED = 'false'
     $env:NOTIFICATION_CONSUMER_ENABLED = 'false'
     Compose up -d --no-build --no-deps user-service product-service inventory-service order-service api-gateway
     Wait-Health '/actuator/health'
@@ -50,7 +68,12 @@ try {
     foreach ($service in @('product-service','inventory-service','order-service','notification-service')) {
         Wait-Health "/health/$service"
     }
-    Write-Host 'Local stack ready. Run: python tools/integration-check.py'
+    if (-not $SkipFrontend) {
+        Compose up -d --no-build --no-deps frontend
+        Wait-Ok 'http://localhost:3000/api/health'
+    }
+    Write-Host 'Local stack ready. Storefront: http://localhost:3000'
+    Write-Host 'Run: python tools/integration-check.py --storefront-url http://localhost:3000'
     Write-Host 'Rerun this launcher when the local service token expires.'
 } finally {
     foreach ($name in $saved.Keys) {

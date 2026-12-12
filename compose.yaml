@@ -82,6 +82,20 @@ services:
     command: ["status"]
     networks: [product-data]
 
+  order-migrations:
+    profiles: [db-migrations]
+    build: ../order-service
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/orders
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-luxeretail}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-local-orders}
+      FLYWAY_BASELINE_ON_MIGRATE: "true"
+    entrypoint: ["java", "-jar", "/app/app.jar", "--migrate"]
+    networks: [order-data]
+
   user-db-admin:
     <<: *dynamodb-admin
     depends_on:
@@ -288,6 +302,21 @@ services:
     volumes:
       - ./dns.security:/app/dns.security:ro
     networks: [default, notification-data]
+
+  frontend:
+    build: ../frontend
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
+    environment:
+      API_GATEWAY_URL: http://api-gateway:8080
+      AUTH_MODE: ${AUTH_MODE:-local}
+      COGNITO_DOMAIN: ${COGNITO_DOMAIN:-}
+      COGNITO_CLIENT_ID: ${COGNITO_CLIENT_ID:-}
+      COGNITO_CLIENT_SECRET: ${COGNITO_CLIENT_SECRET:-}
+      COGNITO_REDIRECT_URI: ${COGNITO_REDIRECT_URI:-http://localhost:3000/api/auth/callback}
+      COGNITO_SCOPES: ${COGNITO_SCOPES:-openid email profile}
+    depends_on:
+      - api-gateway
 
 volumes:
   queue-data:

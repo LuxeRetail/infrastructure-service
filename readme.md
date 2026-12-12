@@ -3,7 +3,8 @@
 Local development infrastructure for the LuxeRetail flash-sale project.
 
 The local stack gives each service its own database and persistent volume.
-Run `.\tools\start-local.ps1`, then `python tools/integration-check.py`.
+Run `.\tools\start-local.ps1`, then
+`python tools/integration-check.py --storefront-url http://localhost:3000`.
 
 ## Services
 
@@ -16,6 +17,7 @@ Run `.\tools\start-local.ps1`, then `python tools/integration-check.py`.
 | notification-db | 8004 | Notification-only DynamoDB Local |
 | elasticmq | 9324 | SQS-compatible queue (outbox events) |
 | api-gateway | 8080 | single entry point for all REST APIs |
+| frontend | 3000 | Next.js storefront (server-side gateway client) |
 
 > ElasticMQ's Docker images **do not include a web UI**, so there is no UI on
 > 9325. Use `tools/queue-peek.py` (below) to inspect messages.
@@ -26,6 +28,9 @@ Run `.\tools\start-local.ps1`, then `python tools/integration-check.py`.
 docker compose up --build -d
 docker compose ps
 ```
+
+The storefront is served at http://localhost:3000 and calls the gateway from its
+own server process; the browser never receives a service JWT.
 
 On a fresh volume, PostgreSQL runs Order's `../order-service/db-init/01-create-databases.sql`
 to create the `orders` database. Order Service then applies its own Flyway migrations.
