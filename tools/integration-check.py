@@ -15,11 +15,14 @@ parser.add_argument('--verify-restart', action='store_true',
 args = parser.parse_args()
 base = args.base_url.rstrip('/')
 infra = Path(__file__).resolve().parent.parent
+from urllib.parse import urlparse
+if urlparse(base).hostname not in ('localhost', '127.0.0.1', '::1'):
+    raise SystemExit('This fixture-creating test is restricted to the local stack')
 
 
 def call(method, path, body=None, headers=None, expected=200, missing_ok=False):
     request = urllib.request.Request(base + path, json.dumps(body).encode() if body is not None else None,
-                                     {'Content-Type': 'application/json', **(headers or {})}, method=method)
+                                     {'Content-Type': 'application/json', **(globals().get('auth', {}) if expected != 401 else {}), **(headers or {})}, method=method)
     try:
         with urllib.request.urlopen(request, timeout=25) as response:
             code, content = response.status, response.read()
@@ -27,7 +30,8 @@ def call(method, path, body=None, headers=None, expected=200, missing_ok=False):
         code, content = error.code, error.read()
     if code == 404 and missing_ok:
         return None
-    if code != expected:
+    passed = code in (expected if isinstance(expected, tuple) else (expected,))
+    if not passed:
         raise AssertionError(f'{method} {path}: expected {expected}, received {code}: {content.decode()[:400]}')
     return json.loads(content) if content else None
 
@@ -231,5 +235,92 @@ call('POST', '/api/users/customers', {}, auth, expected=400)
 call('GET', '/api/users/customers', expected=401)
 call('GET', '/api/notifications/events/' + cancel_id, expected=401)
 print('PASS invalid input and missing authentication rejected through gateway', flush=True)
+
+# Exercise the rest of the catalog, customer/address, legacy inventory and RBAC surfaces.
+call('GET', '/api/products/categories?limit=2')
+call('GET', '/api/products/categories/' + category)
+call('GET', '/api/products/categories/' + category + '/breadcrumb')
+call('PUT', '/api/products/categories/' + category, {'name': 'Revised category', 'slug': 'revised-' + stamp}, expected=204)
+call('PUT', '/api/products/categories/' + category + '/parent', {'parentCategoryId': None}, expected=204)
+call('PUT', '/api/products/categories/' + category + '/parent', {'parentCategoryId': category}, expected=409)
+call('GET', '/api/products?storefront=true&limit=2')
+call('PUT', '/api/products/' + product, {'categoryId': category, 'name': 'Revised headphones', 'slug': 'revised-product-' + stamp}, expected=204)
+call('PUT', f'/api/products/{product}/variants/{sku}', {'variantName': 'Revised variant', 'optionValues': {'color': 'black'}, 'weightGrams': 300}, expected=204)
+check(call('GET', '/api/products/' + product)['name'] == 'Revised headphones', 'catalog edits persist and category cycles are rejected')
+
+owner = {'Authorization': 'Bearer ' + call('POST', '/api/users/auth/dev-token', {'subject': 'owner-' + stamp, 'roles': ['CUSTOMER']})['accessToken']}
+me = call('POST', '/api/users/me/customer', {'firstName': 'Owner', 'lastName': 'Check', 'contactEmail': 'owner-' + stamp + '@luxeretail.local'}, owner, 201)
+owned_customer = me['customerProfile']['customerId']
+call('GET', '/api/users/customers/' + owned_customer, headers=owner)
+call('GET', '/api/users/customers/' + customer['customerId'], headers=owner, expected=403)
+call('PATCH', '/api/users/customers/' + customer['customerId'], {'firstName': 'Forged'}, owner, 403)
+call('GET', '/api/orders/' + order_id, headers=owner, expected=403)
+call('POST', '/api/orders/' + order_id + '/cancel', headers=owner, expected=403)
+call('PUT', stock_path, {'onHandQty': 100, 'expectedVersion': 0}, owner, 403)
+call('PUT', '/api/products/' + product + '/status', {'status': 'INACTIVE'}, owner, 403)
+call('GET', '/api/notifications/events/' + cancel_id, headers=owner, expected=403)
+address_body = {'recipientName': 'Owner', 'line1': 'Test street', 'city': 'Colombo', 'postalCode': '00100', 'countryCode': 'LK', 'setAsDefaultShipping': True}
+address = call('POST', '/api/users/customers/' + owned_customer + '/addresses', address_body, owner, 201)
+address_path = '/api/users/customers/' + owned_customer + '/addresses/' + address['addressId']
+call('GET', '/api/users/customers/' + owned_customer + '/addresses', headers=owner)
+call('GET', address_path, headers=owner)
+call('PUT', address_path, {**address_body, 'line1': 'Updated street'}, owner)
+call('DELETE', address_path, headers=owner, expected=204)
+check(call('GET', '/api/users/customers/' + owned_customer, headers=owner).get('defaultShippingAddressId') is None,
+      'address/default writes are consistent and foreign customer/order operations are forbidden')
+owned_order = call('POST', '/api/orders', body, {**owner, 'X-Customer-Id': customer['customerId'], 'Idempotency-Key': 'owned-' + stamp}, 201)
+check(owned_order['customerId'] == owned_customer, 'gateway replaces forged checkout customer identity with persisted ownership')
+check(all(row['customerId'] == owned_customer for row in call('GET', '/api/orders?customerId=' + customer['customerId'], headers=owner)), 'customer order listing cannot escape ownership filter')
+call('POST', '/api/orders/' + owned_order['orderId'] + '/cancel', headers=owner)
+call('POST', '/api/orders/' + owned_order['orderId'] + '/reserve', headers=owner)
+
+import concurrent.futures
+def duplicate_checkout(_):
+    return call('POST', '/api/orders', body, {**headers, 'Idempotency-Key': 'concurrent-' + stamp}, (200, 201))
+with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+    racing_orders = list(executor.map(duplicate_checkout, range(2)))
+check(racing_orders[0]['orderId'] == racing_orders[1]['orderId'], 'concurrent checkout key creates one order and one stock hold')
+call('POST', '/api/orders/' + racing_orders[0]['orderId'] + '/cancel')
+
+legacy = {'orderId': 'legacy-' + stamp, 'sku': sku, 'locationId': location, 'quantity': 1}
+call('POST', '/api/inventory/reserve', legacy)
+legacy_line = {key: value for key, value in legacy.items() if key != 'quantity'}
+call('POST', '/api/inventory/confirm', legacy_line)
+confirmed_stock = call('GET', stock_path)
+call('POST', '/api/inventory/confirm', legacy_line)
+call('POST', '/api/inventory/release', legacy_line, expected=409)
+check(call('GET', stock_path) == confirmed_stock, 'legacy stock confirmation is idempotent and cannot be released after sale')
+legacy['orderId'] = 'legacy-release-' + stamp
+call('POST', '/api/inventory/reserve', legacy)
+legacy_line['orderId'] = legacy['orderId']
+call('POST', '/api/inventory/release', legacy_line)
+
+from urllib.parse import quote
+role = 'AUDIT_' + stamp.upper()
+call('POST', '/api/users/roles', {'roleCode': role, 'name': 'Audit role'}, expected=201)
+call('GET', '/api/users/roles')
+call('GET', '/api/users/roles/' + role)
+call('POST', '/api/users/roles/' + role + '/permissions', {'permissionCode': 'audit:test'}, expected=201)
+principal_key = me['principalKey']
+principal_query = quote(principal_key, safe='')
+call('GET', '/api/users/principals?principalKey=' + principal_query)
+call('GET', '/api/users/principals/by-profile/' + owned_customer)
+assignment = call('POST', '/api/users/principals/roles', {'principalKey': principal_key, 'roleCode': role}, expected=201)
+check(any(row['roleCode'] == role for row in call('GET', '/api/users/principals/roles?principalKey=' + principal_query)), 'assigned RBAC role is persisted')
+call('DELETE', '/api/users/principals/roles?principalKey=' + principal_query + '&scopeRoleKey=' + quote(assignment['scopeRoleKey'], safe=''), expected=204)
+call('DELETE', '/api/users/roles/' + role + '/permissions/audit:test', expected=204)
+check(not any(row['roleCode'] == role for row in call('GET', '/api/users/principals/roles?principalKey=' + principal_query)), 'revoked RBAC role is absent')
+check({'CUSTOMER_ONBOARDED', 'ROLE_ASSIGNED', 'ROLE_REVOKED'}.issubset({row['action'] for row in call('GET', '/api/users/principals/audit?principalKey=' + principal_query)}), 'onboarding, role assignment and revocation audit records are durable')
+call('POST', '/api/users/principals/roles', {'principalKey': principal_key, 'roleCode': role, 'expiresAt': 'invalid'}, expected=400)
+call('GET', '/api/users/customers')
+call('GET', '/api/users/employees')
+call('GET', '/api/users/employees/' + employee['employeeId'])
+call('PATCH', '/api/users/customers/' + owned_customer, {'firstName': 'Updated owner'}, owner)
+call('POST', '/api/users/principals', {'issuer': 'https://local.luxeretail.dev', 'subject': 'employee-link-' + stamp,
+     'profileType': 'EMPLOYEE', 'profileId': employee['employeeId']}, expected=201)
+call('PATCH', '/api/users/principals/status', {'principalKey': principal_key, 'status': 'INACTIVE'})
+call('GET', '/api/users/customers/' + owned_customer, headers=owner, expected=403)
+call('PATCH', '/api/users/principals/status', {'principalKey': principal_key, 'status': 'ACTIVE'})
+print('PASS customer isolation, RBAC audit mutations, catalog editing and legacy inventory workflows', flush=True)
 print('RESULT: ALL FIVE SERVICES CONNECTED; CHECKS PASSED', flush=True)
 print(f'Evidence: orderId={order_id} customerId={customer["customerId"]} productId={product} sku={sku}', flush=True)

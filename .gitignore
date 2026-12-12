@@ -1,2 +1,5 @@
 .env
 evidence/
+.venv/
+__pycache__/
+*.pyc

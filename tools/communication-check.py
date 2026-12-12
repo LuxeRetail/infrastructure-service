@@ -36,7 +36,7 @@ def check(condition, message):
 
 def call(method, path, body=None, headers=None, expected=200):
     req = urllib.request.Request(BASE + path, data=json.dumps(body).encode() if body is not None else None,
-            headers={'Content-Type': 'application/json', **(headers or {})}, method=method)
+            headers={'Content-Type': 'application/json', **globals().get('AUTH', {}), **(headers or {})}, method=method)
     try:
         with urllib.request.urlopen(req, timeout=25) as response:
             code, data = response.status, response.read()
@@ -150,10 +150,49 @@ try:
               and payload['source'] == 'order-service' and payload['occurredAt'], 'Outbox envelope identity/version/correlation preserved')
         eventually(lambda eid=event['event_id']: sent(eid), event['event_type'] + ' delivery persisted')
     original = rows[0]['payload']
+    # Force a local SQL failure after Inventory has durably accepted the reservation.
+    # The trigger only targets this run's unique synthetic idempotency key.
+    failure_key = 'sql-failure-' + STAMP
+    sql("create function audit_fail_reserved() returns trigger language plpgsql as $$ begin "
+        f"if NEW.idempotency_key = '{failure_key}' and NEW.status = 'RESERVED' then raise exception 'audit injected commit failure'; end if; "
+        "return NEW; end $$; create trigger audit_fail_reserved before update on orders for each row execute function audit_fail_reserved();")
+    try:
+        call('POST', '/api/orders', body, {**headers, 'Idempotency-Key': failure_key}, 500)
+        pending_sql_id = str(uuid.UUID(sql(f"select order_id from orders where idempotency_key='{failure_key}'")))
+        check(sql(f"select status from orders where order_id='{pending_sql_id}'") == 'PENDING',
+              'SQL failure after Inventory success leaves durable recoverable PENDING order')
+        held_stock = call('GET', stock_path)
+    finally:
+        sql('drop trigger if exists audit_fail_reserved on orders; drop function if exists audit_fail_reserved();')
+    compose('restart', 'order-service'); health('order-service')
+    recovered = call('POST', '/api/orders', body, {**headers, 'Idempotency-Key': failure_key})
+    check(recovered['status'] == 'RESERVED' and call('GET', stock_path) == held_stock,
+          'Restart and retry recover SQL partial workflow without reserving stock twice')
+    call('POST', '/api/orders/' + pending_sql_id + '/cancel')
     before = deliveries(original['eventId'])
     send(original)
     time.sleep(4)
     check(deliveries(original['eventId']) == before, 'Duplicate event does not resend or modify SENT delivery')
+
+    # Simulate termination after provider send but before durable SENT persistence.
+    dynamo = boto3.client('dynamodb', endpoint_url='http://127.0.0.1:8004', region_name='us-east-1',
+                          aws_access_key_id='local', aws_secret_access_key='local')
+    uncertain_event = {**original, 'eventId': str(uuid.uuid4())}
+    original_row = dynamo.get_item(TableName='notification_deliveries', Key={
+        'event_id': {'S': original['eventId']}, 'channel_recipient_key': {'S': 'EMAIL'}}, ConsistentRead=True)['Item']
+    unknown_row = {**original_row, 'event_id': {'S': uncertain_event['eventId']}, 'status': {'S': 'PROCESSING'},
+                   'attempt_count': {'N': '1'}, 'next_attempt_at': {'S': '2000-01-01T00:00:00Z'}}
+    unknown_row.pop('sent_at', None); unknown_row.pop('provider_message_id', None)
+    dynamo.put_item(TableName='notification_deliveries', Item=unknown_row)
+    unknown_dlq_before = int(SQS.get_queue_attributes(QueueUrl=queue('order-events-dlq'),
+        AttributeNames=['ApproximateNumberOfMessages'])['Attributes']['ApproximateNumberOfMessages'])
+    send(uncertain_event)
+    eventually(lambda: any(row['status'] == 'FAILED' and row['lastErrorCode'] == 'DELIVERY_OUTCOME_UNKNOWN'
+                           and row['attemptCount'] == 1 for row in deliveries(uncertain_event['eventId'])),
+               'Expired delivery lease persisted for reconciliation without another send attempt')
+    eventually(lambda: int(SQS.get_queue_attributes(QueueUrl=queue('order-events-dlq'),
+        AttributeNames=['ApproximateNumberOfMessages'])['Attributes']['ApproximateNumberOfMessages']) >= unknown_dlq_before + 1,
+        'Uncertain provider outcome durably quarantined for operator reconciliation')
 
     # Invalid contracts are durably quarantined before the source message is acknowledged.
     dead_before = int(SQS.get_queue_attributes(QueueUrl=queue('order-events-dlq'),
@@ -215,8 +254,9 @@ try:
     check(sql(f"select status from orders where order_id='{pending_id}'") == 'PENDING', 'Uncertain Inventory outcome keeps Order PENDING for retry')
     compose('start', 'inventory-service'); health('inventory-service')
     call('POST', '/api/orders/' + pending_id + '/cancel')
-    call('POST', '/api/inventory/reservations', {'orderId': pending_id, 'idempotencyKey': 'order-' + pending_id,
-         'items': [{'sku': sku, 'quantity': 2}]}, expected=409)
+    eventually(lambda: call('POST', '/api/inventory/reservations', {'orderId': pending_id, 'idempotencyKey': 'order-' + pending_id,
+         'items': [{'sku': sku, 'quantity': 2}]}, expected=409) is not None,
+         'Late reservation is rejected after pending cancellation')
     check(True, 'Pending cancellation creates a durable marker that rejects late reservation')
 
     baseline = call('GET', stock_path)

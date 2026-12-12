@@ -1,4 +1,4 @@
-param([switch]$SkipBuild, [string]$BaseUrl = 'http://localhost:8080')
+param([switch]$SkipBuild, [string]$BaseUrl = 'http://localhost:8080', [string]$Python = 'python')
 $ErrorActionPreference = 'Stop'
 $infra = Split-Path $PSScriptRoot -Parent
 $saved = @{}
@@ -32,6 +32,14 @@ try {
     $dbUser = $configuration.services.postgres.environment.POSTGRES_USER
     $exists = Compose exec -T postgres psql -U $dbUser -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='orders'"
     if (-not ($exists -match '1')) { Compose exec -T postgres createdb -U $dbUser orders }
+    # Legacy backfills require a quiet writer. A migration failure leaves it stopped.
+    Compose stop user-service inventory-service notification-service
+    foreach ($migration in @(@('user-service', 'USER_DB_PORT', '8002'), @('inventory-service', 'INVENTORY_DB_PORT', '8003'), @('notification-service', 'NOTIFICATION_DB_PORT', '8004'))) {
+        $port = [Environment]::GetEnvironmentVariable($migration[1], 'Process')
+        if (-not $port) { $port = $migration[2] }
+        & $Python "$PSScriptRoot/dynamo-migrate.py" $migration[0] --endpoint "http://127.0.0.1:$port" --local
+        if ($LASTEXITCODE) { throw "Migration failed for $($migration[0]); application startup stopped" }
+    }
     Compose run --rm --no-deps product-migrations up
     $env:INVENTORY_MODE = 'http'
     $env:NOTIFICATION_CONSUMER_ENABLED = 'false'
