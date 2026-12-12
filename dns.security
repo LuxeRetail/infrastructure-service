@@ -1,0 +1,3 @@
+# Docker service names can be absent briefly or acquire a new address during restart.
+networkaddress.cache.ttl=5
+networkaddress.cache.negative.ttl=0

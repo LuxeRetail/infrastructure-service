@@ -85,6 +85,13 @@ customer = call('POST', '/api/users/customers', {'firstName': 'Integration', 'la
                 'contactEmail': f'integration-{stamp}@luxeretail.local', 'locale': 'en-US'}, auth, 201)
 employee = call('POST', '/api/users/employees', {'employeeNumber': 'INT-' + stamp, 'firstName': 'Integration',
                 'lastName': 'Employee', 'workEmail': f'employee-{stamp}@luxeretail.local'}, auth, 201)
+call('POST', '/api/products/categories', {'name': 'Invalid creator', 'slug': 'invalid-' + stamp,
+     'employeeId': 'MISSING_EMPLOYEE'}, expected=404)
+call('PATCH', '/api/users/employees/' + employee['employeeId'], {'employmentStatus': 'INACTIVE'}, auth)
+call('POST', '/api/products/categories', {'name': 'Inactive creator', 'slug': 'inactive-' + stamp,
+     'employeeId': employee['employeeId']}, expected=409)
+call('PATCH', '/api/users/employees/' + employee['employeeId'], {'employmentStatus': 'ACTIVE'}, auth)
+print('PASS Product rejects missing/inactive User employees before catalog writes', flush=True)
 category = call('POST', '/api/products/categories', {'name': 'Integration category', 'slug': 'integration-' + stamp,
                 'employeeId': employee['employeeId']}, expected=201)['categoryId']
 call('PUT', f'/api/products/categories/{category}/status', {'status': 'ACTIVE'}, expected=204)
@@ -104,6 +111,8 @@ location = 'CMB-01'
 call('PUT', '/api/inventory/locations/' + location, {'name': 'Colombo Warehouse', 'countryCode': 'LK',
      'timezone': 'Asia/Colombo'})
 stock_path = f'/api/inventory/stock/{sku}/{location}'
+call('PUT', f'/api/inventory/stock/MISSING-{stamp}/{location}', {'onHandQty': 1, 'expectedVersion': 0}, expected=404)
+print('PASS Inventory rejects unknown Product SKUs before stock writes', flush=True)
 call('PUT', stock_path, {'onHandQty': 5, 'expectedVersion': 0})
 initial_stock = call('GET', stock_path)
 call('PUT', stock_path, {'onHandQty': 99, 'expectedVersion': 0}, expected=409)

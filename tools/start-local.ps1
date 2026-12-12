@@ -2,7 +2,7 @@ param([switch]$SkipBuild, [string]$BaseUrl = 'http://localhost:8080')
 $ErrorActionPreference = 'Stop'
 $infra = Split-Path $PSScriptRoot -Parent
 $saved = @{}
-foreach ($name in @('INVENTORY_MODE', 'NOTIFICATION_CONSUMER_ENABLED', 'USER_SERVICE_TOKEN')) {
+foreach ($name in @('INVENTORY_MODE', 'NOTIFICATION_CONSUMER_ENABLED', 'PRODUCT_USER_SERVICE_TOKEN', 'ORDER_USER_SERVICE_TOKEN', 'NOTIFICATION_USER_SERVICE_TOKEN')) {
     $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 function Compose {
@@ -38,13 +38,15 @@ try {
     Compose up -d --no-build --no-deps user-service product-service inventory-service order-service api-gateway
     Wait-Health '/actuator/health'
     Wait-Health '/health/user-service'
-    # Local profile only: never print or persist the short-lived service token.
-    $auth = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/users/auth/dev-token" -ContentType 'application/json' `
-        -Body '{"subject":"local-service-integration","roles":["ADMIN"]}'
-    if (-not $auth.accessToken) { throw 'Local token endpoint did not return accessToken' }
-    $env:USER_SERVICE_TOKEN = $auth.accessToken
+    # Local-only service identities; tokens never leave process/container environment.
+    foreach ($identity in @('product', 'order', 'notification')) {
+        $auth = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/users/auth/dev-token" -ContentType 'application/json' `
+            -Body (@{ subject = "$identity-service"; roles = @('SERVICE') } | ConvertTo-Json)
+        if (-not $auth.accessToken) { throw 'Local token endpoint did not return accessToken' }
+        [Environment]::SetEnvironmentVariable(($identity.ToUpperInvariant() + '_USER_SERVICE_TOKEN'), $auth.accessToken, 'Process')
+    }
     $env:NOTIFICATION_CONSUMER_ENABLED = 'true'
-    Compose up -d --no-build --no-deps order-service notification-service
+    Compose up -d --no-build --no-deps product-service order-service notification-service
     foreach ($service in @('product-service','inventory-service','order-service','notification-service')) {
         Wait-Health "/health/$service"
     }

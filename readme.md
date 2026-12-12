@@ -174,3 +174,19 @@ Verified on 12 December 2026: 172 existing records across 16 tables were copied 
 compared before retiring the shared database. The full gateway checkout/cancellation
 check passed with separate volume/network checks and database/backend restarts.
 Evidence order: `bed7bbab-54d0-4ee4-807c-3100c1c9b5ac`.
+
+## Communication regression checks
+
+`tools/start-local.ps1` configures distinct read-only SERVICE identities for Product,
+Order and Notification. Their tokens are supplied as `PRODUCT_USER_SERVICE_TOKEN`,
+`ORDER_USER_SERVICE_TOKEN` and `NOTIFICATION_USER_SERVICE_TOKEN` in Compose.
+Rerun the launcher when the local tokens expire; production credential renewal is external.
+
+The broker uses `elasticmq.conf` plus a separate `queue-data` volume for persistent local messages.
+Order's V4 Flyway migration adds durable outbox retry scheduling. Notification quarantines terminal
+messages before source acknowledgement, with delayed retries and broker DLQ fallback.
+
+After startup, run `python tools/communication-check.py` (`boto3` required). It checks missing/inactive
+references, least-privilege service reads, dependency outages, persistent broker messages, outbox
+recovery, malformed/duplicate events, dead-letter handling and concurrent reserve/cancel compensation.
+These are local checks; simulated email does not verify SES delivery.

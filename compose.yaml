@@ -139,7 +139,10 @@ services:
     networks: [notification-data]
 
   elasticmq:
-    image: softwaremill/elasticmq-native:latest
+    image: softwaremill/elasticmq-native:1.7.1@sha256:e4580ab9ad1bd5cd37b4ba04911bc5ccc8cd2d9ab4de56ece65acee71c24e05c
+    volumes:
+      - ./elasticmq.conf:/opt/elasticmq.conf:ro
+      - queue-data:/data
     ports:
       - "127.0.0.1:${SQS_PORT:-9324}:9324"
 
@@ -176,6 +179,7 @@ services:
     build: ../user-service
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      JAVA_TOOL_OPTIONS: "-Djava.security.properties=/app/dns.security"
       DYNAMODB_ENDPOINT: http://user-db:8000
       LOCAL_JWT_SECRET: ${LOCAL_JWT_SECRET:-luxe-retail-local-dev-jwt-secret-key-min-32-chars!!}
       LOCAL_JWT_TTL_SECONDS: ${LOCAL_JWT_TTL_SECONDS:-86400}
@@ -183,6 +187,8 @@ services:
       user-db:
         condition: service_healthy
 
+    volumes:
+      - ./dns.security:/app/dns.security:ro
     networks: [default, user-data]
 
   product-service:
@@ -192,10 +198,15 @@ services:
         condition: service_healthy
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      JAVA_TOOL_OPTIONS: "-Djava.security.properties=/app/dns.security"
       DYNAMODB_LOCAL_ENDPOINT: http://product-db:8000
+      USER_SERVICE_URL: http://user-service:8081
+      USER_SERVICE_TOKEN: ${PRODUCT_USER_SERVICE_TOKEN:-}
       CATEGORY_TABLE_NAME: ${CATEGORY_TABLE_NAME:-categories}
     ports:
       - "127.0.0.1:${PRODUCT_DYNAMODB_PORT:-8083}:8082"
+    volumes:
+      - ./dns.security:/app/dns.security:ro
     networks: [default, product-data]
 
   inventory-service:
@@ -203,17 +214,22 @@ services:
     restart: on-failure
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      JAVA_TOOL_OPTIONS: "-Djava.security.properties=/app/dns.security"
       DYNAMODB_ENDPOINT: http://inventory-db:8000
+      PRODUCT_BASE_URL: http://product-service:8082
       INVENTORY_DEFAULT_LOCATION: ${INVENTORY_DEFAULT_LOCATION:-CMB-01}
     depends_on:
       inventory-db:
         condition: service_healthy
+    volumes:
+      - ./dns.security:/app/dns.security:ro
     networks: [default, inventory-data]
 
   order-service:
     build: ../order-service
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      JAVA_TOOL_OPTIONS: "-Djava.security.properties=/app/dns.security"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/orders
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-luxeretail}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-local-orders}
@@ -225,7 +241,7 @@ services:
       OUTBOX_PUBLISHER_ENABLED: "true"
       PRODUCT_BASE_URL: http://product-service:8082
       USER_SERVICE_URL: http://user-service:8081
-      USER_SERVICE_TOKEN: ${USER_SERVICE_TOKEN:-}
+      USER_SERVICE_TOKEN: ${ORDER_USER_SERVICE_TOKEN:-}
       INVENTORY_MODE: ${INVENTORY_MODE:-http}
       INVENTORY_BASE_URL: ${INVENTORY_BASE_URL:-http://inventory-service:8083}
       INVENTORY_STUB_REJECT_SKU: ${INVENTORY_STUB_REJECT_SKU:-}
@@ -236,12 +252,15 @@ services:
         condition: service_started
       inventory-service:
         condition: service_started
+    volumes:
+      - ./dns.security:/app/dns.security:ro
     networks: [default, order-data]
 
   notification-service:
     build: ../notification-service
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      JAVA_TOOL_OPTIONS: "-Djava.security.properties=/app/dns.security"
       DYNAMODB_ENDPOINT: http://notification-db:8000
       AWS_REGION: ${AWS_REGION:-us-east-1}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-x}
@@ -251,7 +270,7 @@ services:
       AWS_SQS_ORDER_QUEUE: ${AWS_SQS_ORDER_QUEUE:-order-events}
       NOTIFICATION_CONSUMER_ENABLED: ${NOTIFICATION_CONSUMER_ENABLED:-false}
       USER_SERVICE_URL: http://user-service:8081
-      USER_SERVICE_TOKEN: ${USER_SERVICE_TOKEN:-}
+      USER_SERVICE_TOKEN: ${NOTIFICATION_USER_SERVICE_TOKEN:-}
       LOCAL_JWT_SECRET: ${LOCAL_JWT_SECRET:-luxe-retail-local-dev-jwt-secret-key-min-32-chars!!}
     depends_on:
       notification-db:
@@ -261,9 +280,12 @@ services:
       user-service:
         condition: service_started
 
+    volumes:
+      - ./dns.security:/app/dns.security:ro
     networks: [default, notification-data]
 
 volumes:
+  queue-data:
   postgres-data:
   user-db-data:
   product-db-data:
