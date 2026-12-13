@@ -1,4 +1,4 @@
-"""Generate the prod CloudFormation stack from one readable Python definition.
+﻿"""Generate the prod CloudFormation stack from one readable Python definition.
 
 Run: python cloudformation/build.py
 No AWS credentials or third-party packages are needed to build the template.
@@ -290,7 +290,7 @@ R["FrontendBucketPolicy"] = resource("S3::BucketPolicy", {"Bucket": ref("Fronten
 R["GithubOidcProvider"] = resource("IAM::OIDCProvider", {"Url": "https://token.actions.githubusercontent.com", "ClientIdList": ["sts.amazonaws.com"]})
 R["FrontendDeployRole"] = resource("IAM::Role", {"RoleName": "luxeretail-prod-frontend-deploy", "MaxSessionDuration": 3600,
     "AssumeRolePolicyDocument": policy([{"Effect": "Allow", "Principal": {"Federated": ref("GithubOidcProvider")}, "Action": "sts:AssumeRoleWithWebIdentity",
-        "Condition": {"StringEquals": {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com", "token.actions.githubusercontent.com:sub": "repo:LuxeRetail/frontend:environment:prod"}}}]),
+        "Condition": {"StringEquals": {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com", "token.actions.githubusercontent.com:sub": "repo:LuxeRetail@367019393/frontend@1490147681:environment:prod"}}}]),
     "Policies": [{"PolicyName": "PublishFrontend", "PolicyDocument": policy([
         allow("s3:ListBucket", att("FrontendBucket", "Arn")),
         allow(["s3:PutObject", "s3:DeleteObject", "s3:GetObject"], sub("${FrontendBucket.Arn}/*")),
