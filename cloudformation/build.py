@@ -55,7 +55,7 @@ t = {
 }
 R = t["Resources"]
 O = t["Outputs"]
-t["Parameters"]["TraceUiCidr"] = {"Type": "String", "Default": "", "AllowedPattern": r"^$|^\d{1,3}(\.\d{1,3}){3}/32$", "Description": "Operator IP (x.x.x.x/32) allowed to open the Jaeger UI; empty keeps it private"}
+t["Parameters"]["TraceUiCidr"] = {"Type": "String", "Default": "", "AllowedPattern": r"^$|^0\.0\.0\.0/0$|^\d{1,3}(\.\d{1,3}){3}/32$", "Description": "Who can open the Jaeger UI: one IP (x.x.x.x/32), or 0.0.0.0/0 for anyone (no login); empty keeps it private"}
 t["Conditions"]["HasTraceUiCidr"] = {"Fn::Not": [{"Fn::Equals": [ref("TraceUiCidr"), ""]}]}
 for _service in SERVICES:
     t["Parameters"][name(_service) + "Image"] = {"Type": "String", "Default": "", "Description": "Currently deployed image URI; empty falls back to the bootstrap tag"}
@@ -242,7 +242,7 @@ R["JaegerExecutionRole"] = resource("IAM::Role", {"RoleName": "luxeretail-prod-j
 R["JaegerSecurityGroup"] = resource("EC2::SecurityGroup", {"GroupName": "luxeretail-prod-jaeger", "GroupDescription": "Jaeger tracing backend", "VpcId": ref("Vpc")})
 for service in SERVICES:
     R[f"From{name(service)}ToJaeger"] = resource("EC2::SecurityGroupIngress", {"GroupId": ref("JaegerSecurityGroup"), "SourceSecurityGroupId": ref(name(service) + "SecurityGroup"), "IpProtocol": "tcp", "FromPort": 4317, "ToPort": 4318})
-R["TraceUiIngress"] = resource("EC2::SecurityGroupIngress", {"GroupId": ref("JaegerSecurityGroup"), "CidrIp": ref("TraceUiCidr"), "IpProtocol": "tcp", "FromPort": 16686, "ToPort": 16686, "Description": "Trace UI from operator IP"}, Condition="HasTraceUiCidr")
+R["TraceUiIngress"] = resource("EC2::SecurityGroupIngress", {"GroupId": ref("JaegerSecurityGroup"), "CidrIp": ref("TraceUiCidr"), "IpProtocol": "tcp", "FromPort": 16686, "ToPort": 16686, "Description": "Jaeger UI access"}, Condition="HasTraceUiCidr")
 R["JaegerDiscoveryService"] = resource("ServiceDiscovery::Service", {"Name": "jaeger", "NamespaceId": ref("DiscoveryNamespace"), "DnsConfig": {"RoutingPolicy": "MULTIVALUE", "DnsRecords": [{"Type": "A", "TTL": 10}]}, "HealthCheckCustomConfig": {"FailureThreshold": 1}})
 R["JaegerTaskDefinition"] = resource("ECS::TaskDefinition", {"Family": "luxeretail-prod-jaeger", "RequiresCompatibilities": ["FARGATE"], "NetworkMode": "awsvpc", "Cpu": "256", "Memory": "1024", "ExecutionRoleArn": att("JaegerExecutionRole", "Arn"), "ContainerDefinitions": [{"Name": "jaeger", "Image": "quay.io/jaegertracing/jaeger:2.23.0", "Essential": True, "PortMappings": [{"ContainerPort": 4317, "Protocol": "tcp"}, {"ContainerPort": 4318, "Protocol": "tcp"}, {"ContainerPort": 16686, "Protocol": "tcp"}], "LogConfiguration": {"LogDriver": "awslogs", "Options": {"awslogs-group": ref("JaegerLogGroup"), "awslogs-region": ref("AWS::Region"), "awslogs-stream-prefix": "app"}}}]})
 R["JaegerService"] = resource("ECS::Service", {"ServiceName": "jaeger", "Cluster": ref("Cluster"), "TaskDefinition": ref("JaegerTaskDefinition"), "DesiredCount": 1, "LaunchType": "FARGATE", "PlatformVersion": "1.4.0", "DeploymentConfiguration": {"MinimumHealthyPercent": 0, "MaximumPercent": 100, "DeploymentCircuitBreaker": {"Enable": True, "Rollback": True}}, "NetworkConfiguration": {"AwsvpcConfiguration": {"Subnets": [ref("PublicSubnet1"), ref("PublicSubnet2")], "SecurityGroups": [ref("JaegerSecurityGroup")], "AssignPublicIp": "ENABLED"}}, "ServiceRegistries": [{"RegistryArn": att("JaegerDiscoveryService", "Arn")}]})
