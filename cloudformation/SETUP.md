@@ -58,6 +58,8 @@ These entries are nonsecret variables. The two AWS access key values from step 3
 4. Run the same workflow again with action `apply` and paste that ARN into `change_set_id`. This executes exactly that change set and waits for the stack to finish. The workflow then copies Product, Order and Notification Cognito client secrets into SSM SecureString parameters and displays nonsecret stack outputs.
 5. Confirm the SNS subscription email and verify `SES_FROM_EMAIL` in SES. In the SES sandbox, also verify any test recipient.
 
+If the initial change set was executed in the AWS Console, run the workflow once with action `sync-secrets` after configuring its AWS environment secrets. This copies the three Cognito machine client secrets to SSM without creating or updating the stack. Run it before deploying Product, Order, or Notification.
+
 The initial stack creates ECS services with **desired count zero** and an unpulled `bootstrap` image tag. Each service pipeline later publishes a scanned image and starts its service. A change to CloudFormation service properties after CI deployment can cause drift or reset a task definition; review later infrastructure change sets with that in mind.
 
 ## 6. Record the API URL and prepare image access

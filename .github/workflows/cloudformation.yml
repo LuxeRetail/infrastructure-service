@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: Build a change set or deploy it
+        description: Build, deploy, or finish bootstrap secrets
         required: true
         type: choice
-        options: [plan, apply]
+        options: [plan, apply, sync-secrets]
       change_set_id:
         description: Reviewed CloudFormation change set ARN (required for apply)
         required: false
@@ -93,7 +93,7 @@ jobs:
             aws cloudformation wait stack-update-complete --stack-name luxeretail-trial
           fi
       - name: Sync Cognito client secrets to SSM
-        if: inputs.action == 'apply'
+        if: inputs.action == 'apply' || inputs.action == 'sync-secrets'
         run: python cloudformation/sync_client_secrets.py
       - name: Show nonsecret outputs
         if: inputs.action == 'apply'
