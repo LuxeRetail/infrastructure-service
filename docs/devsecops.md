@@ -31,8 +31,9 @@ How each language is scanned:
 - **Java services**: `jacoco-maven-plugin` writes
   `target/site/jacoco/jacoco.xml` during `mvn verify`, and `sonar-maven-plugin`
   is pinned in every `pom.xml` so CI and local runs use the same scanner
-  version. Coverage is imported through
-  `sonar.coverage.jacoco.xmlReportPaths` in `sonar-project.properties`.
+  version. The Maven scanner imports that report from its default path; the
+  `sonar-project.properties` file documents the layout for the CLI scanner and
+  keeps automatic analysis from being enabled when a project is imported.
 - **Frontend**: the build runs first (so `.next` and lint output exist), then
   `SonarSource/sonarqube-scan-action` analyses `app` and `lib`. Frontend
   coverage is not collected yet; the properties file excludes `public/` assets.
@@ -58,9 +59,17 @@ green, then add `SonarCloud` as a required status check on `main`.
 
 Every Trivy job also writes a SARIF report and uploads it to code scanning, so
 HIGH findings appear in **Security → Code scanning** without failing the build.
-The deploy workflow publishes the image report under the `trivy-image`
-category; `security.yml` publishes filesystem, Terraform and Terraform-EC2
-results under `trivy`.
+Code scanning rejects several SARIF runs that share one category, so each
+report has its own: the deploy workflow publishes the image report as
+`trivy-image`, and `security.yml` publishes filesystem, Terraform and
+Terraform-EC2 results as `trivy-fs`, `trivy-terraform` and
+`trivy-terraform-ec2`.
+
+> SonarCloud's Free plan keeps analyses for the main branch and pull requests
+> only. The `ci` job still scans the branch it runs on (the log proves the
+> scanner and coverage upload work), but a free organization cannot read
+> non-main branch data. Run the analysis on `main` when the coverage dashboard
+> is part of the demo.
 
 Notes:
 

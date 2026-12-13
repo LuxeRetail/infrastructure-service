@@ -153,8 +153,11 @@ generated from `tools/scaffold-workflows.ps1`. Show them from the GitHub UI:
 
 The SonarCloud step self-skips until `SONAR_TOKEN` (secret) and
 `SONAR_ORGANIZATION` (variable) exist, so a run is green before the account is
-linked. The full gate list and local equivalents are in
-[`devsecops.md`](devsecops.md).
+linked. The organization key is lowercase (`luxeretail`); the scanner rejects
+`LuxeRetail`. On the Free plan SonarCloud stores only main-branch and
+pull-request analyses, so the `ci` log is the evidence for a `backup` push while
+the project dashboard reflects `main`. The full gate list and local equivalents
+are in [`devsecops.md`](devsecops.md).
 
 > These workflows build and scan images for the ECS stack. This demo host is
 > updated by re-running `bootstrap.sh`; use `ci`/`security` as the merge gate and
