@@ -23,14 +23,24 @@ services:
     restart: unless-stopped
   user-service:
     restart: unless-stopped
+    environment:
+      # A fresh DynamoDB Local volume is empty. Let the service create its
+      # profile/RBAC tables and seed the default roles on first boot.
+      DYNAMODB_AUTO_CREATE_TABLES: "true"
   product-service:
     restart: unless-stopped
   inventory-service:
     restart: unless-stopped
+    environment:
+      # Inventory and notification read/lookup tables only exist once they are
+      # created; nothing else provisions them on this single-host stack.
+      APP_DYNAMODB_AUTO_CREATE_TABLES: "true"
   order-service:
     restart: unless-stopped
   notification-service:
     restart: unless-stopped
+    environment:
+      APP_DYNAMODB_AUTO_CREATE_TABLES: "true"
   api-gateway:
     restart: unless-stopped
   frontend:

@@ -44,6 +44,27 @@ if ! docker compose version >/dev/null 2>&1; then
   chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
 fi
 
+# Compose v5 delegates `build` to buildx and needs >= 0.17; the AL2023 docker
+# package still ships 0.12, which fails with "compose build requires buildx".
+buildx_ok() {
+  local v
+  v=$(docker buildx version 2>/dev/null | awk '{print $2}' | sed 's/^v//')
+  [ -n "$v" ] && [ "$(printf '%s\n%s\n' "0.17.0" "$v" | sort -V | head -1)" = "0.17.0" ]
+}
+if ! buildx_ok; then
+  case "$(uname -m)" in
+    aarch64|arm64) buildx_arch=arm64 ;;
+    *)             buildx_arch=amd64 ;;
+  esac
+  mkdir -p /usr/local/lib/docker/cli-plugins
+  buildx_url=$(curl -fsSL https://api.github.com/repos/docker/buildx/releases/latest \
+    | jq -r --arg name "linux-${buildx_arch}" \
+        '.assets[] | select(.name | endswith($name)) | .browser_download_url' | head -1)
+  curl -fsSL "$buildx_url" -o /usr/local/lib/docker/cli-plugins/docker-buildx
+  chmod +x /usr/local/lib/docker/cli-plugins/docker-buildx
+  docker buildx version
+fi
+
 ###############################################################################
 # Source checkout
 ###############################################################################
