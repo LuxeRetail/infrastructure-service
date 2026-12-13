@@ -37,8 +37,6 @@ t = {
     "Description": "LuxeRetail trial backend, including product image delivery",
     "Parameters": {
         "GithubOwner": {"Type": "String", "AllowedPattern": "[A-Za-z0-9-]+", "Description": "Owner of six service repositories"},
-        "AllowedIngressCidr": {"Type": "String", "AllowedPattern": r"(?!0\.0\.0\.0/0$)(\d{1,3}\.){3}\d{1,3}/\d{1,2}", "Description": "Your public IPv4 CIDR, usually /32"},
-        "CertificateArn": {"Type": "String", "Default": "", "Description": "Validated ACM certificate in this region; empty exposes health paths only"},
         "BudgetEmail": {"Type": "String"},
         "SesFromEmail": {"Type": "String"},
         "CorsAllowedOrigins": {"Type": "String", "Default": "http://localhost:3000"},
@@ -51,7 +49,6 @@ t = {
         "GithubOidcProviderArn": {"Type": "String", "Description": "Existing GitHub OIDC provider ARN created in the bootstrap step"},
     },
     "Conditions": {
-        "HasCertificate": {"Fn::Not": [{"Fn::Equals": [ref("CertificateArn"), ""]}]},
         "UsePitr": {"Fn::Equals": [ref("EnablePitr"), "true"]},
     },
     "Resources": {}, "Outputs": {},
@@ -59,7 +56,7 @@ t = {
 R = t["Resources"]
 O = t["Outputs"]
 
-# Network: two public task/ALB subnets and two isolated database subnets.
+# Network: two public task subnets and two isolated database subnets.
 R["Vpc"] = resource("EC2::VPC", {"CidrBlock": "10.43.0.0/16", "EnableDnsSupport": True, "EnableDnsHostnames": True})
 R["InternetGateway"] = resource("EC2::InternetGateway", {})
 R["InternetGatewayAttachment"] = resource("EC2::VPCGatewayAttachment", {"VpcId": ref("Vpc"), "InternetGatewayId": ref("InternetGateway")})
@@ -74,13 +71,11 @@ R["PublicRouteTable"] = resource("EC2::RouteTable", {"VpcId": ref("Vpc")})
 R["PublicRoute"] = resource("EC2::Route", {"RouteTableId": ref("PublicRouteTable"), "DestinationCidrBlock": "0.0.0.0/0", "GatewayId": ref("InternetGateway")}, DependsOn="InternetGatewayAttachment")
 for i in range(2):
     R[f"PublicRouteAssociation{i+1}"] = resource("EC2::SubnetRouteTableAssociation", {"SubnetId": ref(f"PublicSubnet{i+1}"), "RouteTableId": ref("PublicRouteTable")})
-R["AlbSecurityGroup"] = resource("EC2::SecurityGroup", {"GroupDescription": "Restricted client to ALB", "VpcId": ref("Vpc"), "SecurityGroupIngress": [
-    {"IpProtocol": "tcp", "FromPort": {"Fn::If": ["HasCertificate", 443, 80]}, "ToPort": {"Fn::If": ["HasCertificate", 443, 80]}, "CidrIp": ref("AllowedIngressCidr")}
-], "SecurityGroupEgress": [{"IpProtocol": "tcp", "FromPort": 8080, "ToPort": 8080, "CidrIp": "10.43.0.0/16"}]})
+R["VpcLinkSecurityGroup"] = resource("EC2::SecurityGroup", {"GroupDescription": "API Gateway VPC link to gateway task", "VpcId": ref("Vpc"), "SecurityGroupEgress": [{"IpProtocol": "tcp", "FromPort": 8080, "ToPort": 8080, "CidrIp": "10.43.0.0/16"}]})
 for service, port in SERVICES.items():
     sid = name(service)
     R[f"{sid}SecurityGroup"] = resource("EC2::SecurityGroup", {"GroupDescription": f"{service} task", "VpcId": ref("Vpc"), "SecurityGroupEgress": [{"IpProtocol": "-1", "CidrIp": "0.0.0.0/0"}]})
-R["GatewayIngress"] = resource("EC2::SecurityGroupIngress", {"GroupId": ref("ApiGatewaySecurityGroup"), "SourceSecurityGroupId": ref("AlbSecurityGroup"), "IpProtocol": "tcp", "FromPort": 8080, "ToPort": 8080})
+R["GatewayIngress"] = resource("EC2::SecurityGroupIngress", {"GroupId": ref("ApiGatewaySecurityGroup"), "SourceSecurityGroupId": ref("VpcLinkSecurityGroup"), "IpProtocol": "tcp", "FromPort": 8080, "ToPort": 8080})
 connections = [
     ("api-gateway", x) for x in SERVICES if x != "api-gateway"
 ] + [("product-service", "user-service"), ("order-service", "user-service"),
@@ -92,10 +87,11 @@ for source, target in connections:
         "IpProtocol": "tcp", "FromPort": SERVICES[target], "ToPort": SERVICES[target],
     })
 R["DatabaseSecurityGroup"] = resource("EC2::SecurityGroup", {"GroupDescription": "Order service to PostgreSQL", "VpcId": ref("Vpc"), "SecurityGroupIngress": [{"IpProtocol": "tcp", "FromPort": 5432, "ToPort": 5432, "SourceSecurityGroupId": ref("OrderServiceSecurityGroup")}]})
-R["Alb"] = resource("ElasticLoadBalancingV2::LoadBalancer", {"Name": "luxeretail-trial", "Type": "application", "Scheme": "internet-facing", "Subnets": [ref("PublicSubnet1"), ref("PublicSubnet2")], "SecurityGroups": [ref("AlbSecurityGroup")], "LoadBalancerAttributes": [{"Key": "routing.http.drop_invalid_header_fields.enabled", "Value": "true"}]})
-R["GatewayTargetGroup"] = resource("ElasticLoadBalancingV2::TargetGroup", {"Name": "luxeretail-trial-gateway", "VpcId": ref("Vpc"), "TargetType": "ip", "Protocol": "HTTP", "Port": 8080, "HealthCheckPath": "/actuator/health/readiness", "Matcher": {"HttpCode": "200"}, "HealthCheckIntervalSeconds": 30, "TargetGroupAttributes": [{"Key": "deregistration_delay.timeout_seconds", "Value": "30"}]})
-R["AlbListener"] = resource("ElasticLoadBalancingV2::Listener", {"LoadBalancerArn": ref("Alb"), "Port": {"Fn::If": ["HasCertificate", 443, 80]}, "Protocol": {"Fn::If": ["HasCertificate", "HTTPS", "HTTP"]}, "Certificates": {"Fn::If": ["HasCertificate", [{"CertificateArn": ref("CertificateArn")}], {"Ref": "AWS::NoValue"}]}, "SslPolicy": {"Fn::If": ["HasCertificate", "ELBSecurityPolicy-TLS13-1-2-2021-06", {"Ref": "AWS::NoValue"}]}, "DefaultActions": [{"Type": "fixed-response", "FixedResponseConfig": {"StatusCode": "403", "ContentType": "text/plain", "MessageBody": "Use HTTPS for application traffic."}}]})
-R["AlbListenerRule"] = resource("ElasticLoadBalancingV2::ListenerRule", {"ListenerArn": ref("AlbListener"), "Priority": 1, "Actions": [{"Type": "forward", "TargetGroupArn": ref("GatewayTargetGroup")}], "Conditions": [{"Field": "path-pattern", "PathPatternConfig": {"Values": {"Fn::If": ["HasCertificate", ["/*"], ["/actuator/health", "/actuator/health/*", "/health/*"]]}}}]})
+R["VpcLink"] = resource("ApiGatewayV2::VpcLink", {"Name": "luxeretail-trial", "SubnetIds": [ref("PublicSubnet1"), ref("PublicSubnet2")], "SecurityGroupIds": [ref("VpcLinkSecurityGroup")]})
+R["HttpApi"] = resource("ApiGatewayV2::Api", {"Name": "luxeretail-trial", "ProtocolType": "HTTP", "DisableExecuteApiEndpoint": False})
+R["HttpIntegration"] = resource("ApiGatewayV2::Integration", {"ApiId": ref("HttpApi"), "IntegrationType": "HTTP_PROXY", "IntegrationMethod": "ANY", "IntegrationUri": att("ApiGatewayDiscoveryService", "Arn"), "ConnectionType": "VPC_LINK", "ConnectionId": ref("VpcLink"), "PayloadFormatVersion": "1.0"})
+R["HttpRoute"] = resource("ApiGatewayV2::Route", {"ApiId": ref("HttpApi"), "RouteKey": "$default", "Target": join(["integrations/", ref("HttpIntegration")])})
+R["HttpStage"] = resource("ApiGatewayV2::Stage", {"ApiId": ref("HttpApi"), "StageName": "$default", "AutoDeploy": True})
 
 # Identity and service-to-service OAuth.
 R["UserPool"] = resource("Cognito::UserPool", {"UserPoolName": "luxeretail-trial", "UsernameAttributes": ["email"], "AutoVerifiedAttributes": ["email"], "UserPoolTier": "LITE", "Policies": {"PasswordPolicy": {"MinimumLength": 12, "RequireLowercase": True, "RequireUppercase": True, "RequireNumbers": True, "RequireSymbols": True}}})
@@ -124,7 +120,7 @@ for table, schema in SCHEMAS.items():
 
 # Database, queues, and buckets.
 R["DatabaseSubnetGroup"] = resource("RDS::DBSubnetGroup", {"DBSubnetGroupDescription": "Private order database", "SubnetIds": [ref("DatabaseSubnet1"), ref("DatabaseSubnet2")]})
-R["OrdersDatabase"] = resource("RDS::DBInstance", {"DBInstanceIdentifier": "luxeretail-trial-orders", "Engine": "postgres", "EngineVersion": "16", "DBInstanceClass": "db.t4g.micro", "AllocatedStorage": "20", "StorageType": "gp3", "StorageEncrypted": True, "DBName": "orders", "MasterUsername": "luxeretail", "ManageMasterUserPassword": True, "DBSubnetGroupName": ref("DatabaseSubnetGroup"), "VPCSecurityGroups": [ref("DatabaseSecurityGroup")], "PubliclyAccessible": False, "MultiAZ": False, "BackupRetentionPeriod": 1, "DeletionProtection": True}, DeletionPolicy="Snapshot", UpdateReplacePolicy="Snapshot")
+R["OrdersDatabase"] = resource("RDS::DBInstance", {"DBInstanceIdentifier": "luxeretail-trial-orders", "Engine": "postgres", "EngineVersion": "16", "DBInstanceClass": "db.t4g.micro", "AllocatedStorage": "20", "StorageType": "gp3", "StorageEncrypted": True, "DBName": "orders", "MasterUsername": "luxeretail", "ManageMasterUserPassword": True, "DBSubnetGroupName": ref("DatabaseSubnetGroup"), "VPCSecurityGroups": [ref("DatabaseSecurityGroup")], "PubliclyAccessible": False, "MultiAZ": False, "BackupRetentionPeriod": 1, "DeletionProtection": False}, DeletionPolicy="Snapshot", UpdateReplacePolicy="Snapshot")
 R["OrderDlq"] = resource("SQS::Queue", {"QueueName": "luxeretail-trial-order-events-dlq", "MessageRetentionPeriod": 1209600, "SqsManagedSseEnabled": True})
 R["OrderQueue"] = resource("SQS::Queue", {"QueueName": "luxeretail-trial-order-events", "VisibilityTimeout": 180, "ReceiveMessageWaitTimeSeconds": 20, "SqsManagedSseEnabled": True, "RedrivePolicy": {"deadLetterTargetArn": att("OrderDlq", "Arn"), "maxReceiveCount": 5}})
 for bucket, param in (("Backup", "BackupBucketName"), ("ProductImages", "ImageBucketName")):
@@ -141,7 +137,8 @@ for service, port in SERVICES.items():
     sid = name(service)
     R[sid + "Repository"] = resource("ECR::Repository", {"RepositoryName": "luxeretail-trial/" + service, "ImageTagMutability": "IMMUTABLE", "ImageScanningConfiguration": {"ScanOnPush": True}, "EncryptionConfiguration": {"EncryptionType": "AES256"}, "LifecyclePolicy": {"LifecyclePolicyText": json.dumps({"rules": [{"rulePriority": 1, "description": "Remove untagged builds after one day", "selection": {"tagStatus": "untagged", "countType": "sinceImagePushed", "countUnit": "days", "countNumber": 1}, "action": {"type": "expire"}}]})}})
     R[sid + "LogGroup"] = resource("Logs::LogGroup", {"LogGroupName": "/ecs/luxeretail-trial/" + service, "RetentionInDays": 7})
-    R[sid + "DiscoveryService"] = resource("ServiceDiscovery::Service", {"Name": service, "NamespaceId": ref("DiscoveryNamespace"), "DnsConfig": {"RoutingPolicy": "MULTIVALUE", "DnsRecords": [{"Type": "A", "TTL": 10}]}, "HealthCheckCustomConfig": {"FailureThreshold": 1}})
+    dns_records = [{"Type": "SRV" if service == "api-gateway" else "A", "TTL": 10}]
+    R[sid + "DiscoveryService"] = resource("ServiceDiscovery::Service", {"Name": service, "NamespaceId": ref("DiscoveryNamespace"), "DnsConfig": {"RoutingPolicy": "MULTIVALUE", "DnsRecords": dns_records}, "HealthCheckCustomConfig": {"FailureThreshold": 1}})
     R[sid + "ExecutionRole"] = resource("IAM::Role", {"RoleName": "luxeretail-trial-" + service + "-execution", "AssumeRolePolicyDocument": ecs_trust, "ManagedPolicyArns": [sub("arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy")], "Policies": []})
     R[sid + "TaskRole"] = resource("IAM::Role", {"RoleName": "luxeretail-trial-" + service + "-task", "AssumeRolePolicyDocument": ecs_trust, "Policies": []})
 
@@ -199,9 +196,8 @@ for service, port in SERVICES.items():
     R[sid + "TaskDefinition"] = resource("ECS::TaskDefinition", {"Family": "luxeretail-trial-" + service, "RequiresCompatibilities": ["FARGATE"], "NetworkMode": "awsvpc", "Cpu": "256", "Memory": "1024", "ExecutionRoleArn": att(sid + "ExecutionRole", "Arn"), "TaskRoleArn": att(sid + "TaskRole", "Arn"), "ContainerDefinitions": [{"Name": service, "Image": sub("${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/luxeretail-trial/" + service + ":bootstrap"), "Essential": True, "PortMappings": [{"ContainerPort": port, "Protocol": "tcp"}], "Environment": [string_env(k, v) for k, v in env.items()], "Secrets": secrets, "HealthCheck": {"Command": ["CMD-SHELL", f"curl --fail --silent http://localhost:{port}/actuator/health/readiness > /dev/null || exit 1"], "Interval": 30, "Timeout": 5, "Retries": 3, "StartPeriod": 120}, "LogConfiguration": {"LogDriver": "awslogs", "Options": {"awslogs-group": ref(sid + "LogGroup"), "awslogs-region": ref("AWS::Region"), "awslogs-stream-prefix": "app"}}}]})
     service_props = {"ServiceName": service, "Cluster": ref("Cluster"), "TaskDefinition": ref(sid + "TaskDefinition"), "DesiredCount": ref("DesiredCount"), "LaunchType": "FARGATE", "PlatformVersion": "1.4.0", "DeploymentConfiguration": {"MinimumHealthyPercent": 100, "MaximumPercent": 200, "DeploymentCircuitBreaker": {"Enable": True, "Rollback": True}}, "NetworkConfiguration": {"AwsvpcConfiguration": {"Subnets": [ref("PublicSubnet1"), ref("PublicSubnet2")], "SecurityGroups": [ref(sid + "SecurityGroup")], "AssignPublicIp": "ENABLED"}}, "ServiceRegistries": [{"RegistryArn": att(sid + "DiscoveryService", "Arn")}]}
     if service == "api-gateway":
-        service_props["LoadBalancers"] = [{"TargetGroupArn": ref("GatewayTargetGroup"), "ContainerName": service, "ContainerPort": port}]
-        service_props["HealthCheckGracePeriodSeconds"] = 180
-    R[sid + "Service"] = resource("ECS::Service", service_props, DependsOn=["AlbListenerRule"] if service == "api-gateway" else [])
+        service_props["ServiceRegistries"] = [{"RegistryArn": att(sid + "DiscoveryService", "Arn"), "ContainerName": service, "ContainerPort": port}]
+    R[sid + "Service"] = resource("ECS::Service", service_props)
 
 # One GitHub OIDC role per service; the infrastructure deploy role is bootstrapped manually.
 for service in SERVICES:
@@ -221,11 +217,11 @@ R["AlertTopic"] = resource("SNS::Topic", {"TopicName": "luxeretail-trial-alerts"
 R["AlertSubscription"] = resource("SNS::Subscription", {"Protocol": "email", "Endpoint": ref("BudgetEmail"), "TopicArn": ref("AlertTopic")})
 R["MonthlyBudget"] = resource("Budgets::Budget", {"Budget": {"BudgetName": "luxeretail-trial", "BudgetType": "COST", "TimeUnit": "MONTHLY", "BudgetLimit": {"Amount": ref("MonthlyBudgetUsd"), "Unit": "USD"}, "CostTypes": {"IncludeCredit": False, "IncludeRefund": False}}, "NotificationsWithSubscribers": [{"Notification": {"NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN", "Threshold": 50, "ThresholdType": "PERCENTAGE"}, "Subscribers": [{"SubscriptionType": "EMAIL", "Address": ref("BudgetEmail")}]}, {"Notification": {"NotificationType": "FORECASTED", "ComparisonOperator": "GREATER_THAN", "Threshold": 100, "ThresholdType": "PERCENTAGE"}, "Subscribers": [{"SubscriptionType": "EMAIL", "Address": ref("BudgetEmail")}]}]})
 R["DlqAlarm"] = resource("CloudWatch::Alarm", {"AlarmName": "luxeretail-trial-dlq-not-empty", "Namespace": "AWS/SQS", "MetricName": "ApproximateNumberOfMessagesVisible", "Dimensions": [{"Name": "QueueName", "Value": att("OrderDlq", "QueueName")}], "ComparisonOperator": "GreaterThanThreshold", "Threshold": 0, "EvaluationPeriods": 1, "Period": 60, "Statistic": "Maximum", "TreatMissingData": "notBreaching", "AlarmActions": [ref("AlertTopic")]})
-R["GatewayErrorAlarm"] = resource("CloudWatch::Alarm", {"AlarmName": "luxeretail-trial-gateway-errors", "Namespace": "AWS/ApplicationELB", "MetricName": "HTTPCode_Target_5XX_Count", "Dimensions": [{"Name": "LoadBalancer", "Value": att("Alb", "LoadBalancerFullName")}], "ComparisonOperator": "GreaterThanThreshold", "Threshold": 5, "EvaluationPeriods": 1, "Period": 300, "Statistic": "Sum", "TreatMissingData": "notBreaching", "AlarmActions": [ref("AlertTopic")]})
-R["Dashboard"] = resource("CloudWatch::Dashboard", {"DashboardName": "luxeretail-trial", "DashboardBody": sub('{"widgets":[{"type":"metric","x":0,"y":0,"width":12,"height":6,"properties":{"title":"API latency","region":"${AWS::Region}","metrics":[["AWS/ApplicationELB","TargetResponseTime","LoadBalancer","${Alb.LoadBalancerFullName}"]],"period":300,"stat":"Average"}}]}')})
+R["GatewayErrorAlarm"] = resource("CloudWatch::Alarm", {"AlarmName": "luxeretail-trial-gateway-errors", "Namespace": "AWS/ApiGateway", "MetricName": "5xx", "Dimensions": [{"Name": "ApiId", "Value": ref("HttpApi")}, {"Name": "Stage", "Value": "$default"}], "ComparisonOperator": "GreaterThanThreshold", "Threshold": 5, "EvaluationPeriods": 1, "Period": 300, "Statistic": "Sum", "TreatMissingData": "notBreaching", "AlarmActions": [ref("AlertTopic")]})
+R["Dashboard"] = resource("CloudWatch::Dashboard", {"DashboardName": "luxeretail-trial", "DashboardBody": sub('{"widgets":[{"type":"metric","x":0,"y":0,"width":12,"height":6,"properties":{"title":"API latency","region":"${AWS::Region}","metrics":[["AWS/ApiGateway","Latency","ApiId","${HttpApi}","Stage","$default"]],"period":300,"stat":"Average"}}]}')})
 
 O["ClusterName"] = {"Value": ref("Cluster")}
-O["AlbDnsName"] = {"Value": att("Alb", "DNSName")}
+O["ApiEndpoint"] = {"Value": att("HttpApi", "ApiEndpoint")}
 O["UserPoolId"] = {"Value": ref("UserPool")}
 O["WebClientId"] = {"Value": ref("WebClient")}
 O["CognitoDomain"] = {"Value": sub("https://${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com")}
