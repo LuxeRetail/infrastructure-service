@@ -63,14 +63,44 @@ the repository and branch, for example
 The ECS deployment circuit breaker rolls back automatically if the new tasks do
 not become healthy.
 
+### Configuration or Terraform change
+
+Terraform owns the baseline task definitions (environment, secrets, health and
+logging). The ECS service deliberately ignores `task_definition`, so Terraform
+does not undo a deploy workflow's pinned image. After `terraform apply` changes
+a container definition:
+
+1. Find the new revision that Terraform registered:
+   ```bash
+   aws ecs describe-task-definition --task-definition "$TASK_FAMILY" \
+     --query 'taskDefinition.revision' --output text
+   ```
+2. Point the service at it, or re-run `deploy.yml` with `image_tag=latest`.
+   Terraform's revision uses `image_tags` (default `latest`), which the deploy
+   workflow keeps in sync with the last successful build.
+3. Wait for `services-stable` and run the smoke tests.
+
+Never edit a running task definition in the console; the next deploy would copy
+the console state and silently drop the Terraform change.
+
+### First product-service deployment
+
+Terraform creates the catalog tables, but the product migration history is
+empty. Run the product migration task once after the first apply (or use
+`aws ecs run-task` with the product task definition and container override
+`command: ["--migrate"]`). The migrations are idempotent and validate the key
+schema; skipping them leaves `product_schema_migrations` empty.
+
 ### Order service (database migration first)
 
 Deploy order-service only after the migration task succeeds:
 
-1. Run the migration task from the `order_migration` family with the new image:
-   `--migrate=validate` first, then `--migrate`.
-2. Wait for the task to stop with exit code 0.
-3. Register the new order-service task-definition revision and update the
+1. Optionally dry-run the migration task by overriding the command with
+   `--migrate=validate` (the task definition's default command is `--migrate`).
+2. Run the migration task from the `order_migration` family with the new image;
+   it exits 0 only when Flyway applied or verified the schema.
+3. Wait for the task to stop with exit code 0.
+4. Register the new order-service task-definition revision and update the
    service.
 
 Never start the new application version against an unmigrated schema. The
@@ -89,7 +119,7 @@ TASK=$(aws ecs run-task \
   --task-definition "$FAMILY" \
   --launch-type FARGATE \
   --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SGS],assignPublicIp=DISABLED}" \
-  --overrides '{"containerOverrides":[{"name":"order-service","command":["java","-jar","/app/app.jar","--migrate"]}]}' \
+  --overrides '{"containerOverrides":[{"name":"order-service","command":["--migrate"]}]}' \
   --query 'tasks[0].taskArn' --output text)
 
 aws ecs wait tasks-stopped --cluster "$CLUSTER" --tasks "$TASK"

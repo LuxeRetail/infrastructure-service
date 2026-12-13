@@ -138,7 +138,7 @@ aws ecs run-task \
   --task-definition luxeretail-prod-order-migration \
   --launch-type FARGATE \
   --network-configuration 'awsvpcConfiguration={subnets=[<subnet-ids>],securityGroups=[<sg-ids>],assignPublicIp=DISABLED}' \
-  --overrides '{"containerOverrides":[{"name":"order-service","command":["java","-jar","/app/app.jar","--migrate=status"]}]}'
+  --overrides '{"containerOverrides":[{"name":"order-service","command":["--migrate=status"]}]}'
 ```
 
 The deploy workflow runs `--migrate` (up) automatically and waits for the task
@@ -162,7 +162,27 @@ with a trust policy for `token.actions.githubusercontent.com` and permissions
 for ECR push, ECS register/update/run-task, `iam:PassRole` on the two ECS roles,
 SSM read and CloudWatch Logs read. Store the role ARN as the
 `AWS_DEPLOY_ROLE_ARN` secret in each repository and set `AWS_REGION`,
-`SSM_PREFIX`, `ECR_REPOSITORY` and `ECS_SERVICE` as repository variables.
+`SSM_PREFIX`, `ECR_REPOSITORY`, `ECS_SERVICE`, `TASK_FAMILY` and
+`CONTAINER_NAME` as repository variables. `ECS_CLUSTER` and `SMOKE_URL` are
+optional; the cluster is read from SSM when it is empty.
+
+The infrastructure workflow (`.github/workflows/terraform.yml`) uses a separate
+role and these repository settings:
+
+| Name | Kind | Purpose |
+| --- | --- | --- |
+| `AWS_TERRAFORM_ROLE_ARN` | secret | OIDC role allowed to manage this stack |
+| `TF_STATE_BUCKET` | secret | S3 bucket that holds `terraform.tfstate` |
+| `TF_LOCK_TABLE` | secret | DynamoDB table used for state locking |
+| `TERRAFORM_TFVARS` | secret | Full contents of `terraform.tfvars` (contains hostnames and account-specific values) |
+| `AWS_REGION` | variable | `ap-southeast-2` |
+| `TF_STATE_KEY` | variable | `prod/terraform.tfstate` |
+
+The workflow runs `terraform fmt -check`, `init -backend=false` and `validate`
+on every change. Plans run on pull requests and pushes to `main`; `apply` runs
+only from `main` or a manual `workflow_dispatch` with `action=apply`, using the
+saved plan artifact. Restrict the OIDC trust policy to the repository and the
+`main` branch, and protect the `production` environment with required reviewers.
 
 ## 7. Inventory cutover
 
@@ -175,17 +195,23 @@ legacy stack.
 
 ## 8. Teardown
 
-`alb_deletion_protection`, `dynamodb_deletion_protection` and the RDS
-`deletion_protection` are all enabled. To destroy a non-production copy, set
+`alb_deletion_protection`, `dynamodb_deletion_protection` and
+`rds_deletion_protection` are all enabled. To destroy a non-production copy, set
 all three to `false`, apply, then `terraform destroy`. RDS also takes a final
 snapshot; delete it manually if it is no longer needed.
 
 ## Known limitations
 
-- Task-definition container definitions are managed by the deploy workflows
-  after the first apply (`ignore_changes`). Change environment variables or
-  secrets in this module, then replace the task definition and redeploy; see
-  the runbook.
+- The ECS **service** ignores `task_definition` after the first apply so a
+  deploy workflow's pinned image is never reverted by Terraform. Terraform
+  still registers a new task-definition revision when environment or secret
+  configuration changes in this module; roll it out by re-running the service's
+  deploy workflow (`image_tag` may be an existing tag) or with
+  `aws ecs update-service --task-definition <family>:<revision>`. See
+  `docs/production-readiness.md`.
+- Product-service tables are created by Terraform. Run the product-service
+  migration once after the first apply (`--migrate`) to record the baseline in
+  `product_schema_migrations`; it is idempotent.
 - Cognito uses Cognito's default email sender. Move it to SES later if the
   verification volume grows.
 - There is no Aurora/global database or multi-region failover. See

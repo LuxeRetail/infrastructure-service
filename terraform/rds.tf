@@ -44,7 +44,7 @@ resource "aws_db_instance" "orders" {
     "upgrade",
   ]
 
-  deletion_protection       = true
+  deletion_protection       = var.rds_deletion_protection
   skip_final_snapshot       = false
   final_snapshot_identifier = "${local.name}-orders-final"
 

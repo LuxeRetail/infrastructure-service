@@ -98,13 +98,11 @@ resource "aws_ecs_task_definition" "services" {
     }
   ])
 
-  # Image releases are registered by the deploy workflows. Environment and
-  # secret changes come from this configuration and are rolled out by
-  # replacing the task definition (see docs/production-readiness.md).
-  lifecycle {
-    ignore_changes = [container_definitions]
-  }
-
+  # CI registers a new revision with a pinned image; Terraform still registers
+  # a revision when environment or secret configuration changes here. The ECS
+  # service ignores task_definition so a deploy is not reverted, which means a
+  # Terraform-only env change is rolled out by the next deploy (or an explicit
+  # update-service). See docs/production-readiness.md.
   tags = { Service = each.key }
 }
 
@@ -119,10 +117,14 @@ resource "aws_ecs_task_definition" "order_migration" {
 
   container_definitions = jsonencode([
     {
-      name       = "order-service"
-      image      = "${aws_ecr_repository.services["order-service"].repository_url}:${local.image_tags["order-service"]}"
-      essential  = true
-      entryPoint = ["java", "-jar", "/app/app.jar", "--migrate"]
+      name      = "order-service"
+      image     = "${aws_ecr_repository.services["order-service"].repository_url}:${local.image_tags["order-service"]}"
+      essential = true
+      # The base entrypoint stays generic so run-task can override `command`
+      # with --migrate=status/validate for a dry run. The default command runs
+      # the migration, which is what the deploy workflow expects.
+      entryPoint = ["java", "-jar", "/app/app.jar"]
+      command    = ["--migrate"]
 
       environment = [
         for name, value in local.services["order-service"].env : {

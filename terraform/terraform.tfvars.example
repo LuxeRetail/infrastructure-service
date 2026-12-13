@@ -42,4 +42,5 @@ enable_waf               = true
 enable_ecs_exec          = false
 dynamodb_deletion_protection = true
 alb_deletion_protection  = true
+rds_deletion_protection  = true
 log_retention_days       = 30

@@ -133,6 +133,12 @@ variable "alb_deletion_protection" {
   default     = true
 }
 
+variable "rds_deletion_protection" {
+  description = "Protect the order database from accidental deletion. Disable only for disposable environments."
+  type        = bool
+  default     = true
+}
+
 variable "enable_waf" {
   description = "Attach an AWS WAF web ACL with managed rules and a rate limit to the ALB."
   type        = bool
