@@ -11,6 +11,15 @@
 $ErrorActionPreference = "Stop"
 $root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 
+function Write-RepoFile {
+    param([string]$Repository, [string]$RelativePath, [string]$Content)
+    $path = Join-Path $root "$Repository\$RelativePath"
+    New-Item -ItemType Directory -Force -Path (Split-Path $path -Parent) | Out-Null
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($path, $Content, $utf8)
+    Write-Host "wrote $path"
+}
+
 function Write-Workflow {
     param([string]$Repository, [string]$Name, [string]$Content)
     $directory = Join-Path $root "$Repository\.github\workflows"
@@ -169,6 +178,19 @@ jobs:
           echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
           echo "skip=false" >> "$GITHUB_OUTPUT"
 
+      # Gate the deploy on the image itself. ECR scan-on-push is advisory; this
+      # step blocks a revision with unfixed critical vulnerabilities.
+      - name: Scan image
+        if: github.event_name != 'workflow_dispatch' || inputs.task_revision == ''
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: image
+          image-ref: ${{ steps.image.outputs.image }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          format: table
+
       - name: Register task definition
         if: github.event_name != 'workflow_dispatch' || inputs.task_revision == ''
         id: taskdef
@@ -266,6 +288,287 @@ $orderDeploy = $deploy.Replace(
       - name: Register task definition
 '@)
 
+$javaSecurity = @'
+name: security
+
+on:
+  push:
+    branches: [main, backup]
+  pull_request:
+  schedule:
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: security-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # gitleaks CLI: the action requires a paid licence for organisation repos.
+      - name: Scan for committed secrets
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest detect \
+            --source=/repo --redact --verbose --exit-code=1
+
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          # Trivy resolves pom.xml parents over the network, which Maven Central
+          # rate-limits from CI IPs. Dependencies are covered by dependency-review,
+          # Dependabot and the image scan in the deploy workflow.
+          skip-files: '**/pom.xml'
+          scanners: secret,misconfig
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          format: table
+
+  codeql:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: java-kotlin
+          queries: security-extended
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Compile for analysis
+        run: mvn -B -ntp -DskipTests package
+      - uses: github/codeql-action/analyze@v3
+
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+'@
+
+$frontendSecurity = @'
+name: security
+
+on:
+  push:
+    branches: [main, backup]
+  pull_request:
+  schedule:
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: security-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # gitleaks CLI: the action requires a paid licence for organisation repos.
+      - name: Scan for committed secrets
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest detect \
+            --source=/repo --redact --verbose --exit-code=1
+
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          # Trivy resolves pom.xml parents over the network, which Maven Central
+          # rate-limits from CI IPs. Dependencies are covered by dependency-review,
+          # Dependabot and the image scan in the deploy workflow.
+          skip-files: '**/pom.xml'
+          scanners: secret,misconfig
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          format: table
+
+  npm-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+  codeql:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: javascript-typescript
+          queries: security-extended
+      - uses: github/codeql-action/analyze@v3
+
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+'@
+
+$infraSecurity = @'
+name: security
+
+on:
+  push:
+    branches: [main, backup]
+  pull_request:
+  schedule:
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: security-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # gitleaks CLI: the action requires a paid licence for organisation repos.
+      - name: Scan for committed secrets
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest detect \
+            --source=/repo --redact --verbose --exit-code=1
+
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          # Trivy resolves pom.xml parents over the network, which Maven Central
+          # rate-limits from CI IPs. Dependencies are covered by dependency-review,
+          # Dependabot and the image scan in the deploy workflow.
+          skip-files: '**/pom.xml'
+          scanners: secret,misconfig
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          format: table
+      - name: Trivy infrastructure scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: terraform
+          severity: CRITICAL
+          exit-code: '1'
+          format: table
+
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+'@
+
+$javaDependabot = @'
+version: 2
+updates:
+  - package-ecosystem: maven
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+'@
+
+$frontendDependabot = @'
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+'@
+
+$infraDependabot = @'
+version: 2
+updates:
+  - package-ecosystem: terraform
+    directory: /terraform
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+'@
+
 $javaServices = @(
     "api-gateway",
     "user-service",
@@ -279,7 +582,14 @@ foreach ($service in $javaServices) {
     Write-Workflow -Repository $service -Name "ci.yml" -Content $javaCi
     $content = if ($service -eq "order-service") { $orderDeploy } else { $deploy }
     Write-Workflow -Repository $service -Name "deploy.yml" -Content $content
+    Write-Workflow -Repository $service -Name "security.yml" -Content $javaSecurity
+    Write-RepoFile -Repository $service -RelativePath ".github\dependabot.yml" -Content $javaDependabot
 }
 
 Write-Workflow -Repository "frontend" -Name "ci.yml" -Content $frontendCi
 Write-Workflow -Repository "frontend" -Name "deploy.yml" -Content $deploy
+Write-Workflow -Repository "frontend" -Name "security.yml" -Content $frontendSecurity
+Write-RepoFile -Repository "frontend" -RelativePath ".github\dependabot.yml" -Content $frontendDependabot
+
+Write-Workflow -Repository "infrastructure-service" -Name "security.yml" -Content $infraSecurity
+Write-RepoFile -Repository "infrastructure-service" -RelativePath ".github\dependabot.yml" -Content $infraDependabot

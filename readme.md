@@ -14,6 +14,7 @@ Run `.\tools\start-local.ps1`, then
 | `terraform/` | AWS stack: VPC, ECS Fargate, ALB/WAF, RDS, DynamoDB, SQS, Cognito, SES, IAM and alarms |
 | `docs/production-readiness.md` | Deploy, rollback, inventory cutover, secrets rotation and go-live checklist |
 | `docs/disaster-recovery.md` | RTO/RPO, RDS/DynamoDB restore, region rebuild and game days |
+| `docs/devsecops.md` | CI security gates: gitleaks, Trivy, CodeQL, dependency review, image scan |
 | `tools/scaffold-workflows.ps1` | Regenerates the per-repository GitHub Actions workflows |
 
 The Terraform module is credential-ready and has passed `terraform fmt` and
