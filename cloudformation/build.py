@@ -76,11 +76,12 @@ R["PublicRouteTable"] = resource("EC2::RouteTable", {"VpcId": ref("Vpc")})
 R["PublicRoute"] = resource("EC2::Route", {"RouteTableId": ref("PublicRouteTable"), "DestinationCidrBlock": "0.0.0.0/0", "GatewayId": ref("InternetGateway")}, DependsOn="InternetGatewayAttachment")
 for i in range(2):
     R[f"PublicRouteAssociation{i+1}"] = resource("EC2::SubnetRouteTableAssociation", {"SubnetId": ref(f"PublicSubnet{i+1}"), "RouteTableId": ref("PublicRouteTable")})
-R["VpcLinkSecurityGroup"] = resource("EC2::SecurityGroup", {"GroupDescription": "API Gateway VPC link to gateway task", "VpcId": ref("Vpc"), "SecurityGroupEgress": [{"IpProtocol": "tcp", "FromPort": 8080, "ToPort": 8080, "CidrIp": "10.43.0.0/16"}]})
+R["VpcLinkSecurityGroup"] = resource("EC2::SecurityGroup", {"GroupDescription": "API Gateway VPC link to gateway task", "VpcId": ref("Vpc"), "SecurityGroupEgress": [{"IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "CidrIp": "10.43.0.0/16"}]})
+R["LoadBalancerSecurityGroup"] = resource("EC2::SecurityGroup", {"GroupDescription": "Internal load balancer in front of the gateway", "VpcId": ref("Vpc"), "SecurityGroupIngress": [{"IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "SourceSecurityGroupId": ref("VpcLinkSecurityGroup")}], "SecurityGroupEgress": [{"IpProtocol": "tcp", "FromPort": 8080, "ToPort": 8080, "CidrIp": "10.43.0.0/16"}]})
 for service, port in SERVICES.items():
     sid = name(service)
     R[f"{sid}SecurityGroup"] = resource("EC2::SecurityGroup", {"GroupDescription": f"{service} task", "VpcId": ref("Vpc"), "SecurityGroupEgress": [{"IpProtocol": "-1", "CidrIp": "0.0.0.0/0"}]})
-R["GatewayIngress"] = resource("EC2::SecurityGroupIngress", {"GroupId": ref("ApiGatewaySecurityGroup"), "SourceSecurityGroupId": ref("VpcLinkSecurityGroup"), "IpProtocol": "tcp", "FromPort": 8080, "ToPort": 8080})
+R["LoadBalancerToGatewayIngress"] = resource("EC2::SecurityGroupIngress", {"GroupId": ref("ApiGatewaySecurityGroup"), "SourceSecurityGroupId": ref("LoadBalancerSecurityGroup"), "IpProtocol": "tcp", "FromPort": 8080, "ToPort": 8080})
 connections = [
     ("api-gateway", x) for x in SERVICES if x != "api-gateway"
 ] + [("product-service", "user-service"), ("order-service", "user-service"),
@@ -92,9 +93,12 @@ for source, target in connections:
         "IpProtocol": "tcp", "FromPort": SERVICES[target], "ToPort": SERVICES[target],
     })
 R["DatabaseSecurityGroup"] = resource("EC2::SecurityGroup", {"GroupDescription": "Order service to PostgreSQL", "VpcId": ref("Vpc"), "SecurityGroupIngress": [{"IpProtocol": "tcp", "FromPort": 5432, "ToPort": 5432, "SourceSecurityGroupId": ref("OrderServiceSecurityGroup")}]})
+R["LoadBalancer"] = resource("ElasticLoadBalancingV2::LoadBalancer", {"Name": "luxeretail-prod", "Type": "application", "Scheme": "internal", "Subnets": [ref("PublicSubnet1"), ref("PublicSubnet2")], "SecurityGroups": [ref("LoadBalancerSecurityGroup")]})
+R["GatewayTargetGroup"] = resource("ElasticLoadBalancingV2::TargetGroup", {"Name": "luxeretail-prod-gateway", "VpcId": ref("Vpc"), "TargetType": "ip", "Protocol": "HTTP", "Port": SERVICES["api-gateway"], "HealthCheckPath": "/actuator/health/readiness", "HealthCheckIntervalSeconds": 15, "HealthyThresholdCount": 2, "UnhealthyThresholdCount": 3, "Matcher": {"HttpCode": "200"}, "TargetGroupAttributes": [{"Key": "deregistration_delay.timeout_seconds", "Value": "30"}]})
+R["LoadBalancerListener"] = resource("ElasticLoadBalancingV2::Listener", {"LoadBalancerArn": ref("LoadBalancer"), "Port": 80, "Protocol": "HTTP", "DefaultActions": [{"Type": "forward", "TargetGroupArn": ref("GatewayTargetGroup")}]})
 R["VpcLink"] = resource("ApiGatewayV2::VpcLink", {"Name": "luxeretail-prod", "SubnetIds": [ref("PublicSubnet1"), ref("PublicSubnet2")], "SecurityGroupIds": [ref("VpcLinkSecurityGroup")]})
 R["HttpApi"] = resource("ApiGatewayV2::Api", {"Name": "luxeretail-prod", "ProtocolType": "HTTP", "DisableExecuteApiEndpoint": False})
-R["HttpIntegration"] = resource("ApiGatewayV2::Integration", {"ApiId": ref("HttpApi"), "IntegrationType": "HTTP_PROXY", "IntegrationMethod": "ANY", "IntegrationUri": att("ApiGatewayDiscoveryService", "Arn"), "ConnectionType": "VPC_LINK", "ConnectionId": ref("VpcLink"), "PayloadFormatVersion": "1.0"})
+R["HttpIntegration"] = resource("ApiGatewayV2::Integration", {"ApiId": ref("HttpApi"), "IntegrationType": "HTTP_PROXY", "IntegrationMethod": "ANY", "IntegrationUri": ref("LoadBalancerListener"), "ConnectionType": "VPC_LINK", "ConnectionId": ref("VpcLink"), "PayloadFormatVersion": "1.0"}, DependsOn="ApiGatewayService")
 R["HttpRoute"] = resource("ApiGatewayV2::Route", {"ApiId": ref("HttpApi"), "RouteKey": "$default", "Target": join(["integrations/", ref("HttpIntegration")])})
 R["ApiAccessLogGroup"] = resource("Logs::LogGroup", {"LogGroupName": "/aws/apigateway/luxeretail-prod", "RetentionInDays": 30})
 R["HttpStage"] = resource("ApiGatewayV2::Stage", {"ApiId": ref("HttpApi"), "StageName": "$default", "AutoDeploy": True, "AccessLogSettings": {"DestinationArn": att("ApiAccessLogGroup", "Arn"), "Format": json.dumps({"requestId": "$context.requestId", "ip": "$context.identity.sourceIp", "time": "$context.requestTime", "method": "$context.httpMethod", "path": "$context.path", "status": "$context.status", "latencyMs": "$context.responseLatency", "integrationMs": "$context.integrationLatency", "error": "$context.error.message"})}})
@@ -213,7 +217,9 @@ for service, port in SERVICES.items():
     service_props = {"ServiceName": service, "Cluster": ref("Cluster"), "TaskDefinition": ref(sid + "TaskDefinition"), "DesiredCount": ref("DesiredCount"), "LaunchType": "FARGATE", "PlatformVersion": "1.4.0", "DeploymentConfiguration": {"MinimumHealthyPercent": 100, "MaximumPercent": 200, "DeploymentCircuitBreaker": {"Enable": True, "Rollback": True}}, "NetworkConfiguration": {"AwsvpcConfiguration": {"Subnets": [ref("PublicSubnet1"), ref("PublicSubnet2")], "SecurityGroups": [ref(sid + "SecurityGroup")], "AssignPublicIp": "ENABLED"}}, "ServiceRegistries": [{"RegistryArn": att(sid + "DiscoveryService", "Arn")}]}
     if service == "api-gateway":
         service_props["ServiceRegistries"] = [{"RegistryArn": att(sid + "DiscoveryService", "Arn"), "ContainerName": service, "ContainerPort": port}]
-    R[sid + "Service"] = resource("ECS::Service", service_props)
+        service_props["LoadBalancers"] = [{"TargetGroupArn": ref("GatewayTargetGroup"), "ContainerName": service, "ContainerPort": port}]
+        service_props["HealthCheckGracePeriodSeconds"] = 180
+    R[sid + "Service"] = resource("ECS::Service", service_props, **({"DependsOn": "LoadBalancerListener"} if service == "api-gateway" else {}))
 
 # One limited programmatic IAM user per service; access keys are created manually.
 for service in SERVICES:
@@ -303,6 +309,7 @@ O["FrontendUrl"] = {"Value": sub("https://${FrontendDistribution.DomainName}")}
 O["FrontendBucketName"] = {"Value": ref("FrontendBucket")}
 O["FrontendDistributionId"] = {"Value": ref("FrontendDistribution")}
 O["TracingEndpoint"] = {"Value": "http://jaeger.luxeretail.internal:4318/v1/traces"}
+O["LoadBalancerDnsName"] = {"Value": att("LoadBalancer", "DNSName")}
 O["ApiEndpoint"] = {"Value": att("HttpApi", "ApiEndpoint")}
 O["UserPoolId"] = {"Value": ref("UserPool")}
 O["WebClientId"] = {"Value": ref("WebClient")}

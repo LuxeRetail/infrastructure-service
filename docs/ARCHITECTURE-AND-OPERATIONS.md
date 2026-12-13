@@ -26,7 +26,7 @@ The brief was written for Azure. Each Azure service has an AWS equivalent here:
 
 ```
 Browser -> CloudFront (S3 static frontend)
-Browser -> API Gateway (HTTP API) -> api-gateway service (Spring Cloud Gateway, ECS)
+Browser -> API Gateway (HTTP API) -> VPC Link -> internal Application Load Balancer -> api-gateway service (Spring Cloud Gateway, ECS)
                                        |-> user-service         -> DynamoDB (prod_ user tables)
                                        |-> product-service      -> DynamoDB + S3 image bucket
                                        |-> inventory-service    -> DynamoDB
@@ -85,7 +85,7 @@ Targets (single region, as built): **RPO 5 minutes, RTO 2 hours** for DynamoDB d
 | Infrastructure | CloudFormation template in Git | Recreate stack in region, redeploy images from ECR |
 | Order events | SQS with dead-letter queue, alarm when DLQ is not empty | Replay from the DLQ |
 
-Availability: ECS keeps tasks running and replaces failed ones. Gateway and order services scale from 1 to 2 tasks at 60% CPU.
+Availability: an internal Application Load Balancer spreads requests across the gateway tasks in two subnets and stops sending traffic to a task that fails its readiness check. It is reachable only through the API Gateway VPC Link. ECS keeps tasks running and replaces failed ones. Gateway and order services scale from 1 to 2 tasks at 60% CPU.
 
 **Multi-region disaster recovery:** the intended design is cross-region copies of AWS Backup recovery points and S3 replication to a second region, with a stack redeploy there (target RPO 24 hours, RTO 8 hours). It is **not implemented**: this account's organization service control policy explicitly denies resource creation outside `ap-southeast-2`, so a vault in `ap-southeast-1` was refused. The design is documented so it can be enabled if the policy allows it. Related single-region gaps: RDS is single-AZ and DynamoDB backups are in-region only.
 
