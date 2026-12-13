@@ -267,7 +267,7 @@ jobs:
 
       - name: Upload image scan to code scanning
         if: always() && hashFiles('trivy-image.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-image.sarif
           category: trivy-image
@@ -438,7 +438,7 @@ jobs:
           exit-code: '0'
       - name: Upload Trivy results to code scanning
         if: always() && hashFiles('trivy-sarif/*.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-sarif/
           category: trivy
@@ -448,7 +448,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - uses: github/codeql-action/init@v3
+      - uses: github/codeql-action/init@v4
         with:
           languages: java-kotlin
           queries: security-extended
@@ -459,7 +459,7 @@ jobs:
           cache: maven
       - name: Compile for analysis
         run: mvn -B -ntp -DskipTests package
-      - uses: github/codeql-action/analyze@v3
+      - uses: github/codeql-action/analyze@v4
 
   dependency-review:
     if: github.event_name == 'pull_request'
@@ -540,7 +540,7 @@ jobs:
           exit-code: '0'
       - name: Upload Trivy results to code scanning
         if: always() && hashFiles('trivy-sarif/*.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-sarif/
           category: trivy
@@ -563,11 +563,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: github/codeql-action/init@v3
+      - uses: github/codeql-action/init@v4
         with:
           languages: javascript-typescript
           queries: security-extended
-      - uses: github/codeql-action/analyze@v3
+      - uses: github/codeql-action/analyze@v4
 
   dependency-review:
     if: github.event_name == 'pull_request'
@@ -692,12 +692,26 @@ jobs:
           format: sarif
           output: trivy-sarif/terraform-ec2.sarif
           exit-code: '0'
-      - name: Upload Trivy results to code scanning
-        if: always() && hashFiles('trivy-sarif/*.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v3
+      # Code scanning rejects several SARIF runs that share one category, so
+      # each report is uploaded separately.
+      - name: Upload filesystem scan to code scanning
+        if: always() && hashFiles('trivy-sarif/fs.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
         with:
-          sarif_file: trivy-sarif/
-          category: trivy
+          sarif_file: trivy-sarif/fs.sarif
+          category: trivy-fs
+      - name: Upload ECS infrastructure scan to code scanning
+        if: always() && hashFiles('trivy-sarif/terraform.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-sarif/terraform.sarif
+          category: trivy-terraform
+      - name: Upload EC2 infrastructure scan to code scanning
+        if: always() && hashFiles('trivy-sarif/terraform-ec2.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-sarif/terraform-ec2.sarif
+          category: trivy-terraform-ec2
 
   dependency-review:
     if: github.event_name == 'pull_request'

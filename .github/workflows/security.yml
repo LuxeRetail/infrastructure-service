@@ -109,12 +109,26 @@ jobs:
           format: sarif
           output: trivy-sarif/terraform-ec2.sarif
           exit-code: '0'
-      - name: Upload Trivy results to code scanning
-        if: always() && hashFiles('trivy-sarif/*.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v3
+      # Code scanning rejects several SARIF runs that share one category, so
+      # each report is uploaded separately.
+      - name: Upload filesystem scan to code scanning
+        if: always() && hashFiles('trivy-sarif/fs.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
         with:
-          sarif_file: trivy-sarif/
-          category: trivy
+          sarif_file: trivy-sarif/fs.sarif
+          category: trivy-fs
+      - name: Upload ECS infrastructure scan to code scanning
+        if: always() && hashFiles('trivy-sarif/terraform.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-sarif/terraform.sarif
+          category: trivy-terraform
+      - name: Upload EC2 infrastructure scan to code scanning
+        if: always() && hashFiles('trivy-sarif/terraform-ec2.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-sarif/terraform-ec2.sarif
+          category: trivy-terraform-ec2
 
   dependency-review:
     if: github.event_name == 'pull_request'
