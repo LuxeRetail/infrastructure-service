@@ -1,0 +1,266 @@
+# Generates the GitHub Actions workflows for every repository.
+#
+# The workflows are intentionally identical per language: repository variables
+# (ECS_SERVICE, ECR_REPOSITORY, CONTAINER_NAME, SSM_PREFIX) decouple the file
+# from the repository it lives in. order-service is the only service with a
+# database migration step. Re-run this script after adding a new service.
+#
+# Usage: pwsh infrastructure-service/tools/scaffold-workflows.ps1
+
+$ErrorActionPreference = "Stop"
+$root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
+
+function Write-Workflow {
+    param([string]$Repository, [string]$Name, [string]$Content)
+    $directory = Join-Path $root "$Repository\.github\workflows"
+    New-Item -ItemType Directory -Force -Path $directory | Out-Null
+    $path = Join-Path $directory $Name
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($path, $Content, $utf8)
+    Write-Host "wrote $path"
+}
+
+$javaCi = @'
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Build and test
+        run: mvn -B -ntp verify
+'@
+
+$frontendCi = @'
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - run: npm ci --no-audit --no-fund
+
+      - run: npm run lint
+
+      - run: npm run build
+'@
+
+$deploy = @'
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Existing ECR image tag to deploy (skips the build)
+        required: false
+      task_revision:
+        description: Task definition revision to roll back to (skips build and migration)
+        required: false
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+  ECS_SERVICE: ${{ vars.ECS_SERVICE }}
+  TASK_FAMILY: ${{ vars.TASK_FAMILY }}
+  CONTAINER_NAME: ${{ vars.CONTAINER_NAME }}
+  SSM_PREFIX: ${{ vars.SSM_PREFIX }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Resolve deployment targets
+        env:
+          INPUT_CLUSTER: ${{ vars.ECS_CLUSTER }}
+          INPUT_FAMILY: ${{ vars.TASK_FAMILY }}
+        run: |
+          ECS_CLUSTER="${INPUT_CLUSTER}"
+          if [ -z "$ECS_CLUSTER" ]; then
+            ECS_CLUSTER=$(aws ssm get-parameter --name "$SSM_PREFIX/cluster" --query Parameter.Value --output text)
+          fi
+          TASK_FAMILY="${INPUT_FAMILY:-$ECS_SERVICE}"
+          echo "ECS_CLUSTER=$ECS_CLUSTER" >> "$GITHUB_ENV"
+          echo "TASK_FAMILY=$TASK_FAMILY" >> "$GITHUB_ENV"
+
+      - name: Prepare image
+        id: image
+        env:
+          INPUT_TAG: ${{ inputs.image_tag }}
+          TASK_REVISION: ${{ inputs.task_revision }}
+        run: |
+          if [ -n "$TASK_REVISION" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          REGISTRY=$(aws ecr describe-repositories --repository-names "$ECR_REPOSITORY" \
+            --query 'repositories[0].repositoryUri' --output text | cut -d/ -f1)
+          TAG="${INPUT_TAG:-$GITHUB_SHA}"
+          IMAGE="$REGISTRY/$ECR_REPOSITORY:$TAG"
+
+          if [ -z "$INPUT_TAG" ]; then
+            aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+            docker build -t "$IMAGE" .
+            docker push "$IMAGE"
+            docker tag "$IMAGE" "$REGISTRY/$ECR_REPOSITORY:latest"
+            docker push "$REGISTRY/$ECR_REPOSITORY:latest"
+          fi
+
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Register task definition
+        if: github.event_name != 'workflow_dispatch' || inputs.task_revision == ''
+        id: taskdef
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          CURRENT=$(aws ecs describe-task-definition --task-definition "$TASK_FAMILY" --query taskDefinition --output json)
+          NEXT=$(echo "$CURRENT" | jq \
+            --arg image "$IMAGE" \
+            --arg name "$CONTAINER_NAME" \
+            '.containerDefinitions |= map(if .name == $name then .image = $image else . end)
+             | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)')
+          echo "$NEXT" > /tmp/taskdef.json
+          REVISION=$(aws ecs register-task-definition --cli-input-json file:///tmp/taskdef.json \
+            --query 'taskDefinition.revision' --output text)
+          echo "revision=$REVISION" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy revision
+        if: github.event_name != 'workflow_dispatch' || inputs.task_revision == ''
+        env:
+          REVISION: ${{ steps.taskdef.outputs.revision }}
+        run: |
+          aws ecs update-service --cluster "$ECS_CLUSTER" --service "$ECS_SERVICE" \
+            --task-definition "$TASK_FAMILY:$REVISION" \
+            --deployment-configuration "deploymentCircuitBreaker={enable=true,rollback=true},maximumPercent=200,minimumHealthyPercent=100"
+          aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE"
+
+      - name: Roll back to task revision
+        if: github.event_name == 'workflow_dispatch' && inputs.task_revision != ''
+        run: |
+          aws ecs update-service --cluster "$ECS_CLUSTER" --service "$ECS_SERVICE" \
+            --task-definition "$TASK_FAMILY:${{ inputs.task_revision }}" \
+            --deployment-configuration "deploymentCircuitBreaker={enable=true,rollback=true},maximumPercent=200,minimumHealthyPercent=100"
+          aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE"
+
+      - name: Smoke test
+        if: (github.event_name != 'workflow_dispatch' || inputs.task_revision == '') && vars.SMOKE_URL != ''
+        env:
+          SMOKE_URL: ${{ vars.SMOKE_URL }}
+        run: |
+          for attempt in $(seq 1 10); do
+            if curl -fsS "$SMOKE_URL"; then
+              exit 0
+            fi
+            sleep 6
+          done
+          exit 1
+'@
+
+# order-service runs Flyway in a dedicated ECS task before the service update.
+$orderDeploy = $deploy.Replace(
+    "      - name: Register task definition",
+    @'
+      - name: Run database migration
+        if: github.event_name != 'workflow_dispatch' || inputs.task_revision == ''
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          SUBNETS=$(aws ssm get-parameter --name "$SSM_PREFIX/subnets" --query Parameter.Value --output text)
+          SECURITY_GROUPS=$(aws ssm get-parameter --name "$SSM_PREFIX/security_groups" --query Parameter.Value --output text)
+          FAMILY=$(aws ssm get-parameter --name "$SSM_PREFIX/migration_family" --query Parameter.Value --output text)
+
+          TASK=$(aws ecs run-task \
+            --cluster "$ECS_CLUSTER" \
+            --task-definition "$FAMILY" \
+            --launch-type FARGATE \
+            --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SECURITY_GROUPS],assignPublicIp=DISABLED}" \
+            --overrides "{\"containerOverrides\":[{\"name\":\"$CONTAINER_NAME\",\"image\":\"$IMAGE\"}]}" \
+            --query 'tasks[0].taskArn' --output text)
+
+          aws ecs wait tasks-stopped --cluster "$ECS_CLUSTER" --tasks "$TASK"
+          EXIT_CODE=$(aws ecs describe-tasks --cluster "$ECS_CLUSTER" --tasks "$TASK" \
+            --query 'tasks[0].containers[0].exitCode' --output text)
+          echo "migration exit code: $EXIT_CODE"
+          test "$EXIT_CODE" = "0"
+
+      - name: Register task definition
+'@)
+
+$javaServices = @(
+    "api-gateway",
+    "user-service",
+    "product-service",
+    "inventory-service",
+    "order-service",
+    "notification-service"
+)
+
+foreach ($service in $javaServices) {
+    Write-Workflow -Repository $service -Name "ci.yml" -Content $javaCi
+    $content = if ($service -eq "order-service") { $orderDeploy } else { $deploy }
+    Write-Workflow -Repository $service -Name "deploy.yml" -Content $content
+}
+
+Write-Workflow -Repository "frontend" -Name "ci.yml" -Content $frontendCi
+Write-Workflow -Repository "frontend" -Name "deploy.yml" -Content $deploy
