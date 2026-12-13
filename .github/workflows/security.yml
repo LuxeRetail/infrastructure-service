@@ -54,7 +54,7 @@ jobs:
         with:
           scan-type: config
           scan-ref: terraform
-          trivyignores: .trivyignore
+          trivyignores: terraform/.trivyignore
           severity: CRITICAL
           exit-code: '1'
           format: table
