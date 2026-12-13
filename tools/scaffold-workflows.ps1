@@ -1,4 +1,4 @@
-# Generates the GitHub Actions workflows for every repository.
+﻿# Generates the GitHub Actions workflows for every repository.
 #
 # The workflows are intentionally identical per language: repository variables
 # (ECS_SERVICE, ECR_REPOSITORY, CONTAINER_NAME, SSM_PREFIX) decouple the file
@@ -182,7 +182,7 @@ jobs:
       # step blocks a revision with unfixed critical vulnerabilities.
       - name: Scan image
         if: github.event_name != 'workflow_dispatch' || inputs.task_revision == ''
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
           image-ref: ${{ steps.image.outputs.image }}
@@ -324,7 +324,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Trivy filesystem scan
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -401,7 +401,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Trivy filesystem scan
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -483,7 +483,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Trivy filesystem scan
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -497,7 +497,7 @@ jobs:
           exit-code: '1'
           format: table
       - name: Trivy infrastructure scan
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: config
           scan-ref: terraform
