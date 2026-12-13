@@ -1,6 +1,6 @@
 param(
     [string]$BaseUrl = "http://localhost:8080",
-    [string]$Sku = "SKU1",
+    [string]$Sku = "",
     [string]$LocationId = "CMB-01",
     [int]$Quantity = 2,
     [int]$OnHand = 5
@@ -47,18 +47,49 @@ if ($script:failures -gt 0) { Write-Host "`nStack is not ready. Start it with: d
 $auth = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/users/auth/dev-token" -ContentType "application/json" `
     -Body '{"subject":"combined-check","email":"combined-check@luxeretail.local","roles":["ADMIN"]}'
 $jwt = $auth.accessToken
+$adminHeaders = @{ Authorization = "Bearer $jwt" }
 Pass "minted user-service admin token"
 
 $stamp = (Get-Date -Format "yyyyMMddHHmmss") + "-" + (Get-Random -Minimum 1000 -Maximum 9999)
-$customer = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/users/customers" -Headers @{ Authorization = "Bearer $jwt" } `
+
+# The gateway derives checkout identity from the token and ignores any
+# client-supplied X-Customer-Id, so onboard a customer with its own token.
+$customerAuth = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/users/auth/dev-token" -ContentType "application/json" `
+    -Body (@{ subject = "combined-check-$stamp"; email = "combined.$stamp@luxeretail.local"; roles = @("CUSTOMER") } | ConvertTo-Json)
+$customerJwt = $customerAuth.accessToken
+$customerHeaders = @{ Authorization = "Bearer $customerJwt" }
+$me = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/users/me/customer" -Headers $customerHeaders `
     -ContentType "application/json" `
     -Body (@{ firstName = "Combined"; lastName = "Check"; contactEmail = "combined.$stamp@luxeretail.local"; locale = "en-US" } | ConvertTo-Json)
-$customerId = $customer.customerId
-Pass "created customer $customerId ($($customer.contactEmail))"
+$customerId = $me.customerProfile.customerId
+Pass "created customer $customerId ($($me.customerProfile.contactEmail))"
 
-# 3) seed stock -------------------------------------------------------------
+# 3) catalog + stock --------------------------------------------------------
+# Order resolves names and prices from the catalog, so the check owns an
+# employee, active category, product and variant with a unique SKU.
+$employee = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/users/employees" -Headers $adminHeaders `
+    -ContentType "application/json" `
+    -Body (@{ employeeNumber = "CMB-$stamp"; firstName = "Combined"; lastName = "Check"; workEmail = "employee.$stamp@luxeretail.local" } | ConvertTo-Json)
+$category = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/products/categories" -Headers $adminHeaders `
+    -ContentType "application/json" `
+    -Body (@{ name = "Combined $stamp"; slug = "combined-$stamp"; employeeId = $employee.employeeId } | ConvertTo-Json)
+Invoke-RestMethod -Method Put -Uri "$BaseUrl/api/products/categories/$($category.categoryId)/status" -Headers $adminHeaders `
+    -ContentType "application/json" -Body '{"status":"ACTIVE"}' | Out-Null
+$product = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/products" -Headers $adminHeaders `
+    -ContentType "application/json" `
+    -Body (@{ categoryId = $category.categoryId; name = "Combined Check Item"; slug = "combined-check-$stamp"; employeeId = $employee.employeeId } | ConvertTo-Json)
+if (-not $Sku) { $Sku = "CMB-$stamp" }
+Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/products/$($product.productId)/variants" -Headers $adminHeaders `
+    -ContentType "application/json" `
+    -Body (@{ sku = $Sku; variantName = "Default"; optionValues = @{ size = "one" }; unitPriceMinor = 1000; currency = "USD" } | ConvertTo-Json) | Out-Null
+Invoke-RestMethod -Method Put -Uri "$BaseUrl/api/products/$($product.productId)/variants/$Sku/status" -Headers $adminHeaders `
+    -ContentType "application/json" -Body '{"status":"ACTIVE"}' | Out-Null
+Invoke-RestMethod -Method Put -Uri "$BaseUrl/api/products/$($product.productId)/status" -Headers $adminHeaders `
+    -ContentType "application/json" -Body '{"status":"ACTIVE"}' | Out-Null
+Pass "catalog ready: product $($product.productId) sku $Sku"
+
 try {
-    Invoke-RestMethod -Method Put -Uri "$BaseUrl/api/inventory/locations/$LocationId" -ContentType "application/json" `
+    Invoke-RestMethod -Method Put -Uri "$BaseUrl/api/inventory/locations/$LocationId" -Headers $adminHeaders -ContentType "application/json" `
         -Body (@{ name = "Colombo Warehouse"; countryCode = "LK"; timezone = "Asia/Colombo" } | ConvertTo-Json) | Out-Null
     Pass "location $LocationId ready"
 } catch {
@@ -66,14 +97,14 @@ try {
 }
 
 try {
-    $current = Invoke-RestMethod -Uri "$BaseUrl/api/inventory/stock/$Sku/$LocationId" -TimeoutSec 5
-    Invoke-RestMethod -Method Put -Uri "$BaseUrl/api/inventory/stock/$Sku/$LocationId" -ContentType "application/json" `
+    $current = Invoke-RestMethod -Uri "$BaseUrl/api/inventory/stock/$Sku/$LocationId" -Headers $adminHeaders -TimeoutSec 5
+    Invoke-RestMethod -Method Put -Uri "$BaseUrl/api/inventory/stock/$Sku/$LocationId" -Headers $adminHeaders -ContentType "application/json" `
         -Body (@{ onHandQty = $OnHand; expectedVersion = [long]$current.version } | ConvertTo-Json) | Out-Null
 } catch {
-    Invoke-RestMethod -Method Put -Uri "$BaseUrl/api/inventory/stock/$Sku/$LocationId" -ContentType "application/json" `
+    Invoke-RestMethod -Method Put -Uri "$BaseUrl/api/inventory/stock/$Sku/$LocationId" -Headers $adminHeaders -ContentType "application/json" `
         -Body (@{ onHandQty = $OnHand; expectedVersion = 0 } | ConvertTo-Json) | Out-Null
 }
-$stock = Invoke-RestMethod -Uri "$BaseUrl/api/inventory/stock/$Sku/$LocationId"
+$stock = Invoke-RestMethod -Uri "$BaseUrl/api/inventory/stock/$Sku/$LocationId" -Headers $adminHeaders
 $baseline = [int]$stock.availableQty
 Pass "stock ready: onHand=$($stock.onHandQty) reserved=$($stock.reservedQty) available=$baseline"
 
@@ -86,7 +117,7 @@ $orderBody = @{
 
 $key = "combined-$stamp"
 $order = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/orders" `
-    -Headers @{ "X-Customer-Id" = $customerId; "Idempotency-Key" = $key } `
+    -Headers @{ Authorization = "Bearer $customerJwt"; "Idempotency-Key" = $key } `
     -ContentType "application/json" -Body $orderBody
 $orderId = $order.orderId
 Pass "order $($order.orderNumber) created: status=$($order.status) total=$($order.totalMinor)"
@@ -98,13 +129,13 @@ if ($order.status -ne "RESERVED") {
 }
 
 $replay = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/orders" `
-    -Headers @{ "X-Customer-Id" = $customerId; "Idempotency-Key" = $key } `
+    -Headers @{ Authorization = "Bearer $customerJwt"; "Idempotency-Key" = $key } `
     -ContentType "application/json" -Body $orderBody
 if ($replay.orderId -eq $orderId) { Pass "idempotent replay returned the same order" } else { Fail "replay created a different order" }
 
 # 5) stock decreased --------------------------------------------------------
 $afterReserve = Wait-Until {
-    $s = Invoke-RestMethod -Uri "$BaseUrl/api/inventory/stock/$Sku/$LocationId"
+    $s = Invoke-RestMethod -Uri "$BaseUrl/api/inventory/stock/$Sku/$LocationId" -Headers $adminHeaders
     if ([int]$s.availableQty -eq ($baseline - $Quantity)) { $s } else { $null }
 } 15
 if ($afterReserve) {
@@ -145,11 +176,11 @@ if (-not $events) {
 }
 
 # 7) cancel + release -------------------------------------------------------
-$cancelled = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/orders/$orderId/cancel?reason=combined%20check"
+$cancelled = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/orders/$orderId/cancel?reason=combined%20check" -Headers $customerHeaders
 if ($cancelled.status -eq "CANCELLED") { Pass "order cancelled" } else { Fail "cancel returned $($cancelled.status)" }
 
 $afterCancel = Wait-Until {
-    $s = Invoke-RestMethod -Uri "$BaseUrl/api/inventory/stock/$Sku/$LocationId"
+    $s = Invoke-RestMethod -Uri "$BaseUrl/api/inventory/stock/$Sku/$LocationId" -Headers $adminHeaders
     if ([int]$s.availableQty -eq $baseline) { $s } else { $null }
 } 15
 if ($afterCancel) {
