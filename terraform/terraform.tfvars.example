@@ -7,7 +7,8 @@ aws_region  = "ap-southeast-2"
 
 vpc_cidr   = "10.42.0.0/16"
 az_count   = 2
-single_nat_gateway = true
+# One NAT gateway per AZ for availability. Set true only for a disposable stack.
+single_nat_gateway = false
 
 app_hostname = "shop.example.com"
 # Optional: a separate hostname for direct API clients. Leave empty to keep the
