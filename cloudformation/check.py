@@ -33,5 +33,5 @@ assert all(item["Properties"]["TableName"].startswith("prod_") for item in resou
 assert sum(item["Type"] == "AWS::ECS::Service" for item in resources.values()) == 7  # six applications plus Jaeger
 assert sum(item["Type"] == "AWS::ECR::Repository" for item in resources.values()) == 6
 assert "ProductImagesBucket" in resources and "ProductServiceTaskRole" in resources
-assert {"JaegerService", "FrontendDistribution", "BackupPlan", "Trail"} <= set(resources)
+assert {"JaegerService", "FrontendDistribution", "BackupPlan", "Trail", "FrontendDeployRole"} <= set(resources)
 print(f"Checked {len(resources)} resources and all intrinsic references")

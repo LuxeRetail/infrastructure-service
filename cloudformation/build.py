@@ -286,9 +286,19 @@ R["FrontendDistribution"] = resource("CloudFront::Distribution", {"DistributionC
     "CustomErrorResponses": [{"ErrorCode": 403, "ResponsePagePath": "/index.html", "ResponseCode": 200, "ErrorCachingMinTTL": 0}, {"ErrorCode": 404, "ResponsePagePath": "/index.html", "ResponseCode": 200, "ErrorCachingMinTTL": 0}]}})
 R["FrontendBucketPolicy"] = resource("S3::BucketPolicy", {"Bucket": ref("FrontendBucket"), "PolicyDocument": policy([{"Sid": "CloudFrontRead", "Effect": "Allow", "Principal": {"Service": "cloudfront.amazonaws.com"}, "Action": "s3:GetObject", "Resource": sub("${FrontendBucket.Arn}/*"), "Condition": {"StringEquals": {"AWS:SourceArn": sub("arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${FrontendDistribution}")}}}])})
 
+# GitHub Actions deploys the frontend with short-lived OIDC credentials, no stored keys.
+R["GithubOidcProvider"] = resource("IAM::OIDCProvider", {"Url": "https://token.actions.githubusercontent.com", "ClientIdList": ["sts.amazonaws.com"]})
+R["FrontendDeployRole"] = resource("IAM::Role", {"RoleName": "luxeretail-prod-frontend-deploy", "MaxSessionDuration": 3600,
+    "AssumeRolePolicyDocument": policy([{"Effect": "Allow", "Principal": {"Federated": ref("GithubOidcProvider")}, "Action": "sts:AssumeRoleWithWebIdentity",
+        "Condition": {"StringEquals": {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com", "token.actions.githubusercontent.com:sub": "repo:LuxeRetail/frontend:environment:prod"}}}]),
+    "Policies": [{"PolicyName": "PublishFrontend", "PolicyDocument": policy([
+        allow("s3:ListBucket", att("FrontendBucket", "Arn")),
+        allow(["s3:PutObject", "s3:DeleteObject", "s3:GetObject"], sub("${FrontendBucket.Arn}/*")),
+        allow("cloudfront:CreateInvalidation", sub("arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${FrontendDistribution}"))])}]})
 for _key in ("FrontendOac", "FrontendDistribution", "FrontendBucketPolicy"):
     R[_key]["DeletionPolicy"] = "Retain"  # the site must outlive a stack change
 O["ClusterName"] = {"Value": ref("Cluster")}
+O["FrontendDeployRoleArn"] = {"Value": att("FrontendDeployRole", "Arn")}
 O["FrontendUrl"] = {"Value": sub("https://${FrontendDistribution.DomainName}")}
 O["FrontendBucketName"] = {"Value": ref("FrontendBucket")}
 O["FrontendDistributionId"] = {"Value": ref("FrontendDistribution")}
