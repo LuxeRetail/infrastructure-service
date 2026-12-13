@@ -1,10 +1,24 @@
 # infrastructure-service
 
-Local development infrastructure for the LuxeRetail flash-sale project.
+Local development infrastructure and production deployment assets for the
+LuxeRetail flash-sale project.
 
 The local stack gives each service its own database and persistent volume.
 Run `.\tools\start-local.ps1`, then
 `python tools/integration-check.py --storefront-url http://localhost:3000`.
+
+## Production
+
+| Path | Purpose |
+|---|---|
+| `terraform/` | AWS stack: VPC, ECS Fargate, ALB/WAF, RDS, DynamoDB, SQS, Cognito, SES, IAM and alarms |
+| `docs/production-readiness.md` | Deploy, rollback, inventory cutover, secrets rotation and go-live checklist |
+| `docs/disaster-recovery.md` | RTO/RPO, RDS/DynamoDB restore, region rebuild and game days |
+| `tools/scaffold-workflows.ps1` | Regenerates the per-repository GitHub Actions workflows |
+
+The Terraform module is credential-ready and has passed `terraform fmt` and
+`terraform validate`, but it has **not** been planned or applied against an AWS
+account yet. See `terraform/README.md` for the bootstrap order.
 
 ## Services
 

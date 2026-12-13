@@ -1,0 +1,45 @@
+# Copy to terraform.tfvars and fill in the values for the target account.
+# Never commit real account IDs, secrets or private hostnames.
+
+project     = "luxeretail"
+environment = "prod"
+aws_region  = "ap-southeast-2"
+
+vpc_cidr   = "10.42.0.0/16"
+az_count   = 2
+single_nat_gateway = true
+
+app_hostname = "shop.example.com"
+# Optional: a separate hostname for direct API clients. Leave empty to keep the
+# gateway private and serve only the storefront.
+api_hostname = "api.example.com"
+
+# Either point at an existing wildcard certificate in the same region, or set
+# the Route 53 zone so Terraform can create and validate one.
+acm_certificate_arn = ""
+route53_zone_name   = "example.com"
+
+# Must be globally unique. The Hosted UI becomes
+# https://<prefix>.auth.<region>.amazoncognito.com
+cognito_domain_prefix = "luxeretail-example"
+
+ses_from_email = "orders@example.com"
+alert_email    = "ops@example.com"
+
+# Keep 2 for production. One AZ is only for a disposable environment.
+db_multi_az            = true
+db_instance_class      = "db.t4g.medium"
+db_allocated_storage   = 20
+db_max_allocated_storage = 100
+db_backup_retention_days = 7
+
+image_tag = "latest"
+# image_tags = {
+#   "order-service" = "a1b2c3d"
+# }
+
+enable_waf               = true
+enable_ecs_exec          = false
+dynamodb_deletion_protection = true
+alb_deletion_protection  = true
+log_retention_days       = 30

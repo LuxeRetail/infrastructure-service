@@ -1,0 +1,11 @@
+# Copy to backend.hcl and pass with:
+#   terraform init -backend-config=backend.hcl
+#
+# Bootstrap the bucket and lock table once with the AWS CLI, before the first
+# init. See README.md for the exact commands.
+
+bucket         = "luxeretail-terraform-state"
+key            = "prod/terraform.tfstate"
+region         = "ap-southeast-2"
+encrypt        = true
+dynamodb_table = "luxeretail-terraform-locks"
