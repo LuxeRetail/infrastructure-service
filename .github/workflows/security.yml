@@ -41,20 +41,30 @@ jobs:
           # rate-limits from CI IPs. Dependencies are covered by dependency-review,
           # Dependabot and the image scan in the deploy workflow.
           skip-files: '**/pom.xml'
-          # Terraform is covered by the dedicated config scan below, which
-          # applies the documented exceptions in terraform/.trivyignore.
-          skip-dirs: 'terraform'
+          # Terraform is covered by the dedicated config scans below, which
+          # apply the documented exceptions in each .trivyignore. deploy/ec2
+          # holds the compose override for the single-host stack.
+          skip-dirs: 'terraform,terraform-ec2,deploy/ec2'
           scanners: secret,misconfig
           severity: CRITICAL
           ignore-unfixed: true
           exit-code: '1'
           format: table
-      - name: Trivy infrastructure scan
+      - name: Trivy infrastructure scan (ECS)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: config
           scan-ref: terraform
           trivyignores: terraform/.trivyignore
+          severity: CRITICAL
+          exit-code: '1'
+          format: table
+      - name: Trivy infrastructure scan (EC2)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          scan-ref: terraform-ec2
+          trivyignores: terraform-ec2/.trivyignore
           severity: CRITICAL
           exit-code: '1'
           format: table

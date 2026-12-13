@@ -177,6 +177,7 @@ services:
       - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      LOCAL_JWT_SECRET: ${LOCAL_JWT_SECRET:-luxe-retail-local-dev-jwt-secret-key-min-32-chars!!}
       USER_SERVICE_URL: http://user-service:8081
       PRODUCT_SERVICE_URL: http://product-service:8082
       INVENTORY_SERVICE_URL: http://inventory-service:8083
@@ -213,6 +214,7 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: docker
       JAVA_TOOL_OPTIONS: "-Djava.security.properties=/app/dns.security"
+      LOCAL_JWT_SECRET: ${LOCAL_JWT_SECRET:-luxe-retail-local-dev-jwt-secret-key-min-32-chars!!}
       DYNAMODB_LOCAL_ENDPOINT: http://product-db:8000
       USER_SERVICE_URL: http://user-service:8081
       USER_SERVICE_TOKEN: ${PRODUCT_USER_SERVICE_TOKEN:-}
@@ -229,6 +231,7 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: docker
       JAVA_TOOL_OPTIONS: "-Djava.security.properties=/app/dns.security"
+      LOCAL_JWT_SECRET: ${LOCAL_JWT_SECRET:-luxe-retail-local-dev-jwt-secret-key-min-32-chars!!}
       DYNAMODB_ENDPOINT: http://inventory-db:8000
       PRODUCT_BASE_URL: http://product-service:8082
       INVENTORY_DEFAULT_LOCATION: ${INVENTORY_DEFAULT_LOCATION:-CMB-01}
@@ -244,6 +247,7 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: docker
       JAVA_TOOL_OPTIONS: "-Djava.security.properties=/app/dns.security"
+      LOCAL_JWT_SECRET: ${LOCAL_JWT_SECRET:-luxe-retail-local-dev-jwt-secret-key-min-32-chars!!}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/orders
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-luxeretail}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-local-orders}

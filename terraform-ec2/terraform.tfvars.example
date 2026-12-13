@@ -1,0 +1,23 @@
+# Copy to terraform.tfvars and adjust. Never commit terraform.tfvars.
+
+aws_region    = "ap-south-1"
+environment   = "demo"
+instance_type = "t4g.large"
+instance_arch = "arm64"
+volume_size   = 40
+
+# Leave empty to serve plain HTTP on the Elastic IP.
+# Set a hostname that points at the Elastic IP (or provide route53_zone_id) to
+# let Caddy request a Let's Encrypt certificate automatically.
+domain_name = ""
+acme_email  = ""
+
+# Optional: create the A record automatically.
+# route53_zone_id = "Z0123456789ABCDEFGHIJ"
+
+# Optional SSH. Without these, use SSM Session Manager (recommended).
+# key_name = "luxeretail-demo"
+# ssh_cidr = "203.0.113.10/32"
+
+github_org  = "LuxeRetail"
+repo_branch = "backup"

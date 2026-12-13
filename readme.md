@@ -12,14 +12,17 @@ Run `.\tools\start-local.ps1`, then
 | Path | Purpose |
 |---|---|
 | `terraform/` | AWS stack: VPC, ECS Fargate, ALB/WAF, RDS, DynamoDB, SQS, Cognito, SES, IAM and alarms |
+| `terraform-ec2/` | Low-cost single-host AWS stack: one EC2 instance running the Compose stack behind Caddy (~$49/month) |
+| `deploy/ec2/` | Bootstrap script and Compose overrides used by `terraform-ec2` |
 | `docs/production-readiness.md` | Deploy, rollback, inventory cutover, secrets rotation and go-live checklist |
 | `docs/disaster-recovery.md` | RTO/RPO, RDS/DynamoDB restore, region rebuild and game days |
 | `docs/devsecops.md` | CI security gates: gitleaks, Trivy, CodeQL, dependency review, image scan |
 | `tools/scaffold-workflows.ps1` | Regenerates the per-repository GitHub Actions workflows |
 
-The Terraform module is credential-ready and has passed `terraform fmt` and
+The ECS Terraform module is credential-ready and has passed `terraform fmt` and
 `terraform validate`, but it has **not** been planned or applied against an AWS
-account yet. See `terraform/README.md` for the bootstrap order.
+account yet. See `terraform/README.md` for the bootstrap order. `terraform-ec2`
+is the demo/low-cost alternative; see `terraform-ec2/README.md`.
 
 ## Services
 

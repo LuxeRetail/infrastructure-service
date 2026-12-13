@@ -1,0 +1,6 @@
+# Trivy misconfiguration exceptions for the single-host stack.
+#
+# Egress to 0.0.0.0/0 is required: the instance pulls container images, clones
+# the repositories and calls AWS APIs (SSM, Route 53, Let's Encrypt ACME).
+# Ingress is limited to 80/443, plus optional SSH from one operator CIDR.
+AWS-0104

@@ -1,0 +1,55 @@
+# Single-host production overrides.
+#
+# Used on top of infrastructure-service/compose.yaml:
+#   docker compose -f compose.yaml -f deploy/ec2/compose.prod.yaml \
+#     --env-file /opt/luxeretail/.env --env-file /opt/luxeretail/tokens.env up -d
+#
+# On the EC2 host only Caddy is reachable from the internet. Every application
+# port in the base file is bound to 127.0.0.1, so the gateway and databases are
+# not exposed even though the security group allows 80/443.
+
+services:
+  postgres:
+    restart: unless-stopped
+  user-db:
+    restart: unless-stopped
+  product-db:
+    restart: unless-stopped
+  inventory-db:
+    restart: unless-stopped
+  notification-db:
+    restart: unless-stopped
+  elasticmq:
+    restart: unless-stopped
+  user-service:
+    restart: unless-stopped
+  product-service:
+    restart: unless-stopped
+  inventory-service:
+    restart: unless-stopped
+  order-service:
+    restart: unless-stopped
+  notification-service:
+    restart: unless-stopped
+  api-gateway:
+    restart: unless-stopped
+  frontend:
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    # Host networking lets Caddy terminate TLS on 80/443 and proxy to the
+    # frontend that the base file publishes on 127.0.0.1:3000.
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - /opt/luxeretail/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      frontend:
+        condition: service_started
+
+volumes:
+  caddy-data:
+  caddy-config:

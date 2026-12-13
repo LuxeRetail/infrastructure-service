@@ -4,11 +4,15 @@ on:
   pull_request:
     paths:
       - 'terraform/**'
+      - 'terraform-ec2/**'
+      - 'deploy/ec2/**'
       - '.github/workflows/terraform.yml'
   push:
     branches: [main]
     paths:
       - 'terraform/**'
+      - 'terraform-ec2/**'
+      - 'deploy/ec2/**'
       - '.github/workflows/terraform.yml'
   workflow_dispatch:
     inputs:
@@ -34,9 +38,15 @@ env:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # terraform: ECS/RDS stack with the S3 backend.
+        # terraform-ec2: single-host demo stack with local state.
+        root: [terraform, terraform-ec2]
     defaults:
       run:
-        working-directory: terraform
+        working-directory: ${{ matrix.root }}
     steps:
       - uses: actions/checkout@v4
 
