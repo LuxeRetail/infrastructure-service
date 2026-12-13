@@ -204,6 +204,24 @@ jobs:
             --deployment-configuration "deploymentCircuitBreaker={enable=true,rollback=true},maximumPercent=200,minimumHealthyPercent=100"
           aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE"
 
+      # services-stable also returns true after the circuit breaker rolls back,
+      # so confirm the service actually settled on the revision we asked for.
+      - name: Verify rollout
+        env:
+          EXPECTED_REVISION: ${{ inputs.task_revision != '' && inputs.task_revision || steps.taskdef.outputs.revision }}
+        run: |
+          ACTUAL=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" \
+            --query 'services[0].taskDefinition' --output text)
+          case "$ACTUAL" in
+            */"$TASK_FAMILY:$EXPECTED_REVISION")
+              echo "service is on $TASK_FAMILY:$EXPECTED_REVISION"
+              ;;
+            *)
+              echo "deployment did not settle: expected $TASK_FAMILY:$EXPECTED_REVISION, got $ACTUAL"
+              exit 1
+              ;;
+          esac
+
       - name: Smoke test
         if: (github.event_name != 'workflow_dispatch' || inputs.task_revision == '') && vars.SMOKE_URL != ''
         env:
