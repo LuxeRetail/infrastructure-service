@@ -1,4 +1,4 @@
-"""Generate the trial CloudFormation stack from one readable Python definition.
+"""Generate the prod CloudFormation stack from one readable Python definition.
 
 Run: python cloudformation/build.py
 No AWS credentials or third-party packages are needed to build the template.
@@ -8,6 +8,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SCHEMAS = json.loads((HERE / "dynamodb-tables.json").read_text())
+TABLE_PREFIX = "prod_"
 SERVICES = {
     "api-gateway": 8080, "user-service": 8081, "product-service": 8082,
     "inventory-service": 8083, "order-service": 8084, "notification-service": 8085,
@@ -34,12 +35,12 @@ def name(s): return "".join(part.title() for part in s.replace("-", "_").split("
 
 t = {
     "AWSTemplateFormatVersion": "2010-09-09",
-    "Description": "LuxeRetail trial backend, including product image delivery",
+    "Description": "LuxeRetail prod backend, including product image delivery",
     "Parameters": {
         "BudgetEmail": {"Type": "String"},
         "SesFromEmail": {"Type": "String"},
-        "CorsAllowedOrigins": {"Type": "String", "Default": "http://localhost:3000"},
-        "CallbackUrl": {"Type": "String", "Default": "http://localhost:3000"},
+        "CorsAllowedOrigins": {"Type": "String", "Default": "", "Description": "Deployed frontend HTTPS origin, when available"},
+        "CallbackUrl": {"Type": "String", "Default": "", "Description": "Deployed frontend HTTPS callback URL, when available"},
         "MonthlyBudgetUsd": {"Type": "Number", "Default": 10, "MinValue": 1},
         "DesiredCount": {"Type": "Number", "Default": 0, "AllowedValues": [0, 1]},
         "EnablePitr": {"Type": "String", "Default": "false", "AllowedValues": ["true", "false"]},
@@ -48,6 +49,7 @@ t = {
     },
     "Conditions": {
         "UsePitr": {"Fn::Equals": [ref("EnablePitr"), "true"]},
+        "HasCallbackUrl": {"Fn::Not": [{"Fn::Equals": [ref("CallbackUrl"), ""]}]},
     },
     "Resources": {}, "Outputs": {},
 }
@@ -85,16 +87,16 @@ for source, target in connections:
         "IpProtocol": "tcp", "FromPort": SERVICES[target], "ToPort": SERVICES[target],
     })
 R["DatabaseSecurityGroup"] = resource("EC2::SecurityGroup", {"GroupDescription": "Order service to PostgreSQL", "VpcId": ref("Vpc"), "SecurityGroupIngress": [{"IpProtocol": "tcp", "FromPort": 5432, "ToPort": 5432, "SourceSecurityGroupId": ref("OrderServiceSecurityGroup")}]})
-R["VpcLink"] = resource("ApiGatewayV2::VpcLink", {"Name": "luxeretail-trial", "SubnetIds": [ref("PublicSubnet1"), ref("PublicSubnet2")], "SecurityGroupIds": [ref("VpcLinkSecurityGroup")]})
-R["HttpApi"] = resource("ApiGatewayV2::Api", {"Name": "luxeretail-trial", "ProtocolType": "HTTP", "DisableExecuteApiEndpoint": False})
+R["VpcLink"] = resource("ApiGatewayV2::VpcLink", {"Name": "luxeretail-prod", "SubnetIds": [ref("PublicSubnet1"), ref("PublicSubnet2")], "SecurityGroupIds": [ref("VpcLinkSecurityGroup")]})
+R["HttpApi"] = resource("ApiGatewayV2::Api", {"Name": "luxeretail-prod", "ProtocolType": "HTTP", "DisableExecuteApiEndpoint": False})
 R["HttpIntegration"] = resource("ApiGatewayV2::Integration", {"ApiId": ref("HttpApi"), "IntegrationType": "HTTP_PROXY", "IntegrationMethod": "ANY", "IntegrationUri": att("ApiGatewayDiscoveryService", "Arn"), "ConnectionType": "VPC_LINK", "ConnectionId": ref("VpcLink"), "PayloadFormatVersion": "1.0"})
 R["HttpRoute"] = resource("ApiGatewayV2::Route", {"ApiId": ref("HttpApi"), "RouteKey": "$default", "Target": join(["integrations/", ref("HttpIntegration")])})
 R["HttpStage"] = resource("ApiGatewayV2::Stage", {"ApiId": ref("HttpApi"), "StageName": "$default", "AutoDeploy": True})
 
 # Identity and service-to-service OAuth.
-R["UserPool"] = resource("Cognito::UserPool", {"UserPoolName": "luxeretail-trial", "UsernameAttributes": ["email"], "AutoVerifiedAttributes": ["email"], "UserPoolTier": "LITE", "Policies": {"PasswordPolicy": {"MinimumLength": 12, "RequireLowercase": True, "RequireUppercase": True, "RequireNumbers": True, "RequireSymbols": True}}})
-R["UserPoolDomain"] = resource("Cognito::UserPoolDomain", {"Domain": sub("luxeretail-trial-${AWS::AccountId}"), "UserPoolId": ref("UserPool")})
-R["WebClient"] = resource("Cognito::UserPoolClient", {"ClientName": "web", "UserPoolId": ref("UserPool"), "GenerateSecret": False, "AllowedOAuthFlowsUserPoolClient": True, "AllowedOAuthFlows": ["code"], "AllowedOAuthScopes": ["openid", "email", "profile"], "SupportedIdentityProviders": ["COGNITO"], "CallbackURLs": [ref("CallbackUrl")], "LogoutURLs": [ref("CallbackUrl")], "PreventUserExistenceErrors": "ENABLED", "ExplicitAuthFlows": ["ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]})
+R["UserPool"] = resource("Cognito::UserPool", {"UserPoolName": "luxeretail-prod", "UsernameAttributes": ["email"], "AutoVerifiedAttributes": ["email"], "UserPoolTier": "LITE", "Policies": {"PasswordPolicy": {"MinimumLength": 12, "RequireLowercase": True, "RequireUppercase": True, "RequireNumbers": True, "RequireSymbols": True}}})
+R["UserPoolDomain"] = resource("Cognito::UserPoolDomain", {"Domain": sub("luxeretail-prod-${AWS::AccountId}"), "UserPoolId": ref("UserPool")})
+R["WebClient"] = resource("Cognito::UserPoolClient", {"ClientName": "web", "UserPoolId": ref("UserPool"), "GenerateSecret": False, "AllowedOAuthFlowsUserPoolClient": {"Fn::If": ["HasCallbackUrl", True, False]}, "AllowedOAuthFlows": {"Fn::If": ["HasCallbackUrl", ["code"], ref("AWS::NoValue")]}, "AllowedOAuthScopes": {"Fn::If": ["HasCallbackUrl", ["openid", "email", "profile"], ref("AWS::NoValue")]}, "SupportedIdentityProviders": ["COGNITO"], "CallbackURLs": {"Fn::If": ["HasCallbackUrl", [ref("CallbackUrl")], ref("AWS::NoValue")]}, "LogoutURLs": {"Fn::If": ["HasCallbackUrl", [ref("CallbackUrl")], ref("AWS::NoValue")]}, "PreventUserExistenceErrors": "ENABLED", "ExplicitAuthFlows": ["ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]})
 for role in ("ADMIN", "STAFF", "CUSTOMER"):
     R["Group" + role.title()] = resource("Cognito::UserPoolGroup", {"GroupName": role, "UserPoolId": ref("UserPool")})
 R["UserResourceServer"] = resource("Cognito::UserPoolResourceServer", {"Identifier": "luxeretail-users", "Name": "User service reads", "UserPoolId": ref("UserPool"), "Scopes": [{"ScopeName": "customers.read", "ScopeDescription": "Read customer contact and status"}, {"ScopeName": "employees.read", "ScopeDescription": "Read employee status"}]})
@@ -112,15 +114,15 @@ for table, schema in SCHEMAS.items():
         gkeys = [{"AttributeName": g["hash_key"], "KeyType": "HASH"}]
         if g["range_key"]: gkeys.append({"AttributeName": g["range_key"], "KeyType": "RANGE"})
         gsis.append({"IndexName": g["name"], "KeySchema": gkeys, "Projection": {"ProjectionType": g["projection_type"]}, "ProvisionedThroughput": {"ReadCapacityUnits": 1, "WriteCapacityUnits": 1}})
-    props = {"TableName": table, "AttributeDefinitions": attrs, "KeySchema": keys, "BillingMode": "PROVISIONED", "ProvisionedThroughput": {"ReadCapacityUnits": 1, "WriteCapacityUnits": 1}, "SSESpecification": {"SSEEnabled": True}, "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": {"Fn::If": ["UsePitr", True, False]}}, "DeletionProtectionEnabled": True, "Tags": [{"Key": "OwnerService", "Value": schema["owner"]}]}
+    props = {"TableName": TABLE_PREFIX + table, "AttributeDefinitions": attrs, "KeySchema": keys, "BillingMode": "PROVISIONED", "ProvisionedThroughput": {"ReadCapacityUnits": 1, "WriteCapacityUnits": 1}, "SSESpecification": {"SSEEnabled": True}, "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": {"Fn::If": ["UsePitr", True, False]}}, "DeletionProtectionEnabled": True, "Tags": [{"Key": "OwnerService", "Value": schema["owner"]}]}
     if gsis: props["GlobalSecondaryIndexes"] = gsis
     R["Table" + name(table)] = resource("DynamoDB::Table", props, DeletionPolicy="Retain", UpdateReplacePolicy="Retain")
 
 # Database, queues, and buckets.
 R["DatabaseSubnetGroup"] = resource("RDS::DBSubnetGroup", {"DBSubnetGroupDescription": "Private order database", "SubnetIds": [ref("DatabaseSubnet1"), ref("DatabaseSubnet2")]})
-R["OrdersDatabase"] = resource("RDS::DBInstance", {"DBInstanceIdentifier": "luxeretail-trial-orders", "Engine": "postgres", "EngineVersion": "16", "DBInstanceClass": "db.t4g.micro", "AllocatedStorage": "20", "StorageType": "gp3", "StorageEncrypted": True, "DBName": "orders", "MasterUsername": "luxeretail", "ManageMasterUserPassword": True, "DBSubnetGroupName": ref("DatabaseSubnetGroup"), "VPCSecurityGroups": [ref("DatabaseSecurityGroup")], "PubliclyAccessible": False, "MultiAZ": False, "BackupRetentionPeriod": 1, "DeletionProtection": False}, DeletionPolicy="Snapshot", UpdateReplacePolicy="Snapshot")
-R["OrderDlq"] = resource("SQS::Queue", {"QueueName": "luxeretail-trial-order-events-dlq", "MessageRetentionPeriod": 1209600, "SqsManagedSseEnabled": True})
-R["OrderQueue"] = resource("SQS::Queue", {"QueueName": "luxeretail-trial-order-events", "VisibilityTimeout": 180, "ReceiveMessageWaitTimeSeconds": 20, "SqsManagedSseEnabled": True, "RedrivePolicy": {"deadLetterTargetArn": att("OrderDlq", "Arn"), "maxReceiveCount": 5}})
+R["OrdersDatabase"] = resource("RDS::DBInstance", {"DBInstanceIdentifier": "luxeretail-prod-orders", "Engine": "postgres", "EngineVersion": "16", "DBInstanceClass": "db.t4g.micro", "AllocatedStorage": "20", "StorageType": "gp3", "StorageEncrypted": True, "DBName": "orders", "MasterUsername": "luxeretail", "ManageMasterUserPassword": True, "DBSubnetGroupName": ref("DatabaseSubnetGroup"), "VPCSecurityGroups": [ref("DatabaseSecurityGroup")], "PubliclyAccessible": False, "MultiAZ": False, "BackupRetentionPeriod": 1, "DeletionProtection": False}, DeletionPolicy="Snapshot", UpdateReplacePolicy="Snapshot")
+R["OrderDlq"] = resource("SQS::Queue", {"QueueName": "luxeretail-prod-order-events-dlq", "MessageRetentionPeriod": 1209600, "SqsManagedSseEnabled": True})
+R["OrderQueue"] = resource("SQS::Queue", {"QueueName": "luxeretail-prod-order-events", "VisibilityTimeout": 180, "ReceiveMessageWaitTimeSeconds": 20, "SqsManagedSseEnabled": True, "RedrivePolicy": {"deadLetterTargetArn": att("OrderDlq", "Arn"), "maxReceiveCount": 5}})
 for bucket, param in (("Backup", "BackupBucketName"), ("ProductImages", "ImageBucketName")):
     R[bucket + "Bucket"] = resource("S3::Bucket", {"BucketName": ref(param), "BucketEncryption": {"ServerSideEncryptionConfiguration": [{"ServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]}, "PublicAccessBlockConfiguration": {"BlockPublicAcls": True, "IgnorePublicAcls": True, "BlockPublicPolicy": bucket == "Backup", "RestrictPublicBuckets": bucket == "Backup"}, **({"VersioningConfiguration": {"Status": "Enabled"}} if bucket == "Backup" else {})}, DeletionPolicy="Retain", UpdateReplacePolicy="Retain")
     bucket_arn = sub("arn:${AWS::Partition}:s3:::${" + param + "}")
@@ -128,17 +130,17 @@ for bucket, param in (("Backup", "BackupBucketName"), ("ProductImages", "ImageBu
     if bucket == "ProductImages": statements.append({"Effect": "Allow", "Principal": "*", "Action": "s3:GetObject", "Resource": join([bucket_arn, "/products/*"])})
     R[bucket + "BucketPolicy"] = resource("S3::BucketPolicy", {"Bucket": ref(bucket + "Bucket"), "PolicyDocument": policy(statements)})
 
-R["Cluster"] = resource("ECS::Cluster", {"ClusterName": "luxeretail-trial"})
+R["Cluster"] = resource("ECS::Cluster", {"ClusterName": "luxeretail-prod"})
 R["DiscoveryNamespace"] = resource("ServiceDiscovery::PrivateDnsNamespace", {"Name": "luxeretail.internal", "Vpc": ref("Vpc")})
 ecs_trust = policy([{ "Effect": "Allow", "Principal": {"Service": "ecs-tasks.amazonaws.com"}, "Action": "sts:AssumeRole", "Condition": {"StringEquals": {"aws:SourceAccount": ref("AWS::AccountId")}}}])
 for service, port in SERVICES.items():
     sid = name(service)
-    R[sid + "Repository"] = resource("ECR::Repository", {"RepositoryName": "luxeretail-trial/" + service, "ImageTagMutability": "IMMUTABLE", "ImageScanningConfiguration": {"ScanOnPush": True}, "EncryptionConfiguration": {"EncryptionType": "AES256"}, "LifecyclePolicy": {"LifecyclePolicyText": json.dumps({"rules": [{"rulePriority": 1, "description": "Remove untagged builds after one day", "selection": {"tagStatus": "untagged", "countType": "sinceImagePushed", "countUnit": "days", "countNumber": 1}, "action": {"type": "expire"}}]})}})
-    R[sid + "LogGroup"] = resource("Logs::LogGroup", {"LogGroupName": "/ecs/luxeretail-trial/" + service, "RetentionInDays": 7})
+    R[sid + "Repository"] = resource("ECR::Repository", {"RepositoryName": "luxeretail-prod/" + service, "ImageTagMutability": "IMMUTABLE", "ImageScanningConfiguration": {"ScanOnPush": True}, "EncryptionConfiguration": {"EncryptionType": "AES256"}, "LifecyclePolicy": {"LifecyclePolicyText": json.dumps({"rules": [{"rulePriority": 1, "description": "Remove untagged builds after one day", "selection": {"tagStatus": "untagged", "countType": "sinceImagePushed", "countUnit": "days", "countNumber": 1}, "action": {"type": "expire"}}]})}})
+    R[sid + "LogGroup"] = resource("Logs::LogGroup", {"LogGroupName": "/ecs/luxeretail-prod/" + service, "RetentionInDays": 7})
     dns_records = [{"Type": "SRV" if service == "api-gateway" else "A", "TTL": 10}]
     R[sid + "DiscoveryService"] = resource("ServiceDiscovery::Service", {"Name": service, "NamespaceId": ref("DiscoveryNamespace"), "DnsConfig": {"RoutingPolicy": "MULTIVALUE", "DnsRecords": dns_records}, "HealthCheckCustomConfig": {"FailureThreshold": 1}})
-    R[sid + "ExecutionRole"] = resource("IAM::Role", {"RoleName": "luxeretail-trial-" + service + "-execution", "AssumeRolePolicyDocument": ecs_trust, "ManagedPolicyArns": [sub("arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy")], "Policies": []})
-    R[sid + "TaskRole"] = resource("IAM::Role", {"RoleName": "luxeretail-trial-" + service + "-task", "AssumeRolePolicyDocument": ecs_trust, "Policies": []})
+    R[sid + "ExecutionRole"] = resource("IAM::Role", {"RoleName": "luxeretail-prod-" + service + "-execution", "AssumeRolePolicyDocument": ecs_trust, "ManagedPolicyArns": [sub("arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy")], "Policies": []})
+    R[sid + "TaskRole"] = resource("IAM::Role", {"RoleName": "luxeretail-prod-" + service + "-task", "AssumeRolePolicyDocument": ecs_trust, "Policies": []})
 
 def inline_policy(role, name_, statements):
     R[role]["Properties"]["Policies"].append({"PolicyName": name_, "PolicyDocument": policy(statements)})
@@ -152,7 +154,7 @@ for service in SERVICES:
             arns.extend([arn, join([arn, "/index/*"])])
         inline_policy(name(service) + "TaskRole", "OwnedDynamoTables", [allow(["dynamodb:DescribeTable", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:Scan", "dynamodb:BatchGetItem", "dynamodb:BatchWriteItem", "dynamodb:TransactGetItems", "dynamodb:TransactWriteItems", "dynamodb:ConditionCheckItem"], arns)])
     if service in M2M:
-        param_arn = sub("arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/luxeretail-trial/" + service + "/cognito-client-secret")
+        param_arn = sub("arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/luxeretail-prod/" + service + "/cognito-client-secret")
         inline_policy(name(service) + "ExecutionRole", "ClientSecretRead", [allow("ssm:GetParameters", param_arn)])
     if service == "order-service":
         inline_policy("OrderServiceExecutionRole", "DatabaseSecretRead", [allow("secretsmanager:GetSecretValue", att("OrdersDatabase", "MasterUserSecret.SecretArn"))])
@@ -183,6 +185,10 @@ for service, port in SERVICES.items():
     sid = name(service)
     env = dict(common_env)
     secrets = []
+    if service == "user-service": env["DYNAMODB_TABLE_PREFIX"] = TABLE_PREFIX
+    if service == "product-service": env.update({"CATEGORY_TABLE_NAME": TABLE_PREFIX + "categories", "PRODUCT_TABLE_NAME": TABLE_PREFIX + "products", "VARIANT_TABLE_NAME": TABLE_PREFIX + "product_variants"})
+    if service == "inventory-service": env.update({"INVENTORY_LOCATIONS_TABLE": TABLE_PREFIX + "inventory_locations", "INVENTORY_STOCK_TABLE": TABLE_PREFIX + "stock", "INVENTORY_RESERVATIONS_TABLE": TABLE_PREFIX + "stock_reservations"})
+    if service == "notification-service": env["NOTIFICATION_TABLE"] = TABLE_PREFIX + "notification_deliveries"
     if service == "order-service":
         env.update({"SPRING_DATASOURCE_URL": sub("jdbc:postgresql://${OrdersDatabase.Endpoint.Address}/orders?sslmode=require"), "SPRING_DATASOURCE_USERNAME": "luxeretail"})
         secrets.append({"Name": "SPRING_DATASOURCE_PASSWORD", "ValueFrom": join([att("OrdersDatabase", "MasterUserSecret.SecretArn"), ":password::"])})
@@ -190,8 +196,8 @@ for service, port in SERVICES.items():
     if service == "product-service": env.update({"PRODUCT_IMAGE_BUCKET": ref("ImageBucketName"), "PRODUCT_IMAGE_PUBLIC_BASE_URL": sub("https://${ImageBucketName}.s3.${AWS::Region}.amazonaws.com")})
     if service in M2M:
         env.update({"COGNITO_TOKEN_URL": sub("https://${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com/oauth2/token"), "COGNITO_SERVICE_CLIENT_ID": ref(sid + "Client"), "COGNITO_SERVICE_SCOPE": M2M[service]})
-        secrets.append({"Name": "COGNITO_SERVICE_CLIENT_SECRET", "ValueFrom": sub("arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/luxeretail-trial/" + service + "/cognito-client-secret")})
-    R[sid + "TaskDefinition"] = resource("ECS::TaskDefinition", {"Family": "luxeretail-trial-" + service, "RequiresCompatibilities": ["FARGATE"], "NetworkMode": "awsvpc", "Cpu": "256", "Memory": "1024", "ExecutionRoleArn": att(sid + "ExecutionRole", "Arn"), "TaskRoleArn": att(sid + "TaskRole", "Arn"), "ContainerDefinitions": [{"Name": service, "Image": sub("${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/luxeretail-trial/" + service + ":bootstrap"), "Essential": True, "PortMappings": [{"ContainerPort": port, "Protocol": "tcp"}], "Environment": [string_env(k, v) for k, v in env.items()], "Secrets": secrets, "HealthCheck": {"Command": ["CMD-SHELL", f"curl --fail --silent http://localhost:{port}/actuator/health/readiness > /dev/null || exit 1"], "Interval": 30, "Timeout": 5, "Retries": 3, "StartPeriod": 120}, "LogConfiguration": {"LogDriver": "awslogs", "Options": {"awslogs-group": ref(sid + "LogGroup"), "awslogs-region": ref("AWS::Region"), "awslogs-stream-prefix": "app"}}}]})
+        secrets.append({"Name": "COGNITO_SERVICE_CLIENT_SECRET", "ValueFrom": sub("arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/luxeretail-prod/" + service + "/cognito-client-secret")})
+    R[sid + "TaskDefinition"] = resource("ECS::TaskDefinition", {"Family": "luxeretail-prod-" + service, "RequiresCompatibilities": ["FARGATE"], "NetworkMode": "awsvpc", "Cpu": "256", "Memory": "1024", "ExecutionRoleArn": att(sid + "ExecutionRole", "Arn"), "TaskRoleArn": att(sid + "TaskRole", "Arn"), "ContainerDefinitions": [{"Name": service, "Image": sub("${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/luxeretail-prod/" + service + ":bootstrap"), "Essential": True, "PortMappings": [{"ContainerPort": port, "Protocol": "tcp"}], "Environment": [string_env(k, v) for k, v in env.items()], "Secrets": secrets, "HealthCheck": {"Command": ["CMD-SHELL", f"curl --fail --silent http://localhost:{port}/actuator/health/readiness > /dev/null || exit 1"], "Interval": 30, "Timeout": 5, "Retries": 3, "StartPeriod": 120}, "LogConfiguration": {"LogDriver": "awslogs", "Options": {"awslogs-group": ref(sid + "LogGroup"), "awslogs-region": ref("AWS::Region"), "awslogs-stream-prefix": "app"}}}]})
     service_props = {"ServiceName": service, "Cluster": ref("Cluster"), "TaskDefinition": ref(sid + "TaskDefinition"), "DesiredCount": ref("DesiredCount"), "LaunchType": "FARGATE", "PlatformVersion": "1.4.0", "DeploymentConfiguration": {"MinimumHealthyPercent": 100, "MaximumPercent": 200, "DeploymentCircuitBreaker": {"Enable": True, "Rollback": True}}, "NetworkConfiguration": {"AwsvpcConfiguration": {"Subnets": [ref("PublicSubnet1"), ref("PublicSubnet2")], "SecurityGroups": [ref(sid + "SecurityGroup")], "AssignPublicIp": "ENABLED"}}, "ServiceRegistries": [{"RegistryArn": att(sid + "DiscoveryService", "Arn")}]}
     if service == "api-gateway":
         service_props["ServiceRegistries"] = [{"RegistryArn": att(sid + "DiscoveryService", "Arn"), "ContainerName": service, "ContainerPort": port}]
@@ -204,18 +210,18 @@ for service in SERVICES:
     if service in ("user-service", "product-service", "inventory-service", "notification-service"):
         arns = [att("Table" + name(table), "Arn") for table, schema in SCHEMAS.items() if schema["owner"] == service]
         statements.append(allow(["dynamodb:CreateTable", "dynamodb:DescribeTable", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Scan", "dynamodb:Query", "dynamodb:BatchWriteItem", "dynamodb:TransactWriteItems"], arns))
-    R[sid + "GithubUser"] = resource("IAM::User", {"UserName": "luxeretail-trial-" + service + "-github", "Policies": [{"PolicyName": "Deploy", "PolicyDocument": policy(statements)}]})
+    R[sid + "GithubUser"] = resource("IAM::User", {"UserName": "luxeretail-prod-" + service + "-github", "Policies": [{"PolicyName": "Deploy", "PolicyDocument": policy(statements)}]})
 
 for item in R.values():
     if item["Type"] == "AWS::IAM::Role" and item["Properties"].get("Policies") == []:
         del item["Properties"]["Policies"]
 
-R["AlertTopic"] = resource("SNS::Topic", {"TopicName": "luxeretail-trial-alerts"})
+R["AlertTopic"] = resource("SNS::Topic", {"TopicName": "luxeretail-prod-alerts"})
 R["AlertSubscription"] = resource("SNS::Subscription", {"Protocol": "email", "Endpoint": ref("BudgetEmail"), "TopicArn": ref("AlertTopic")})
-R["MonthlyBudget"] = resource("Budgets::Budget", {"Budget": {"BudgetName": "luxeretail-trial", "BudgetType": "COST", "TimeUnit": "MONTHLY", "BudgetLimit": {"Amount": ref("MonthlyBudgetUsd"), "Unit": "USD"}, "CostTypes": {"IncludeCredit": False, "IncludeRefund": False}}, "NotificationsWithSubscribers": [{"Notification": {"NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN", "Threshold": 50, "ThresholdType": "PERCENTAGE"}, "Subscribers": [{"SubscriptionType": "EMAIL", "Address": ref("BudgetEmail")}]}, {"Notification": {"NotificationType": "FORECASTED", "ComparisonOperator": "GREATER_THAN", "Threshold": 100, "ThresholdType": "PERCENTAGE"}, "Subscribers": [{"SubscriptionType": "EMAIL", "Address": ref("BudgetEmail")}]}]})
-R["DlqAlarm"] = resource("CloudWatch::Alarm", {"AlarmName": "luxeretail-trial-dlq-not-empty", "Namespace": "AWS/SQS", "MetricName": "ApproximateNumberOfMessagesVisible", "Dimensions": [{"Name": "QueueName", "Value": att("OrderDlq", "QueueName")}], "ComparisonOperator": "GreaterThanThreshold", "Threshold": 0, "EvaluationPeriods": 1, "Period": 60, "Statistic": "Maximum", "TreatMissingData": "notBreaching", "AlarmActions": [ref("AlertTopic")]})
-R["GatewayErrorAlarm"] = resource("CloudWatch::Alarm", {"AlarmName": "luxeretail-trial-gateway-errors", "Namespace": "AWS/ApiGateway", "MetricName": "5xx", "Dimensions": [{"Name": "ApiId", "Value": ref("HttpApi")}, {"Name": "Stage", "Value": "$default"}], "ComparisonOperator": "GreaterThanThreshold", "Threshold": 5, "EvaluationPeriods": 1, "Period": 300, "Statistic": "Sum", "TreatMissingData": "notBreaching", "AlarmActions": [ref("AlertTopic")]})
-R["Dashboard"] = resource("CloudWatch::Dashboard", {"DashboardName": "luxeretail-trial", "DashboardBody": sub('{"widgets":[{"type":"metric","x":0,"y":0,"width":12,"height":6,"properties":{"title":"API latency","region":"${AWS::Region}","metrics":[["AWS/ApiGateway","Latency","ApiId","${HttpApi}","Stage","$default"]],"period":300,"stat":"Average"}}]}')})
+R["MonthlyBudget"] = resource("Budgets::Budget", {"Budget": {"BudgetName": "luxeretail-prod", "BudgetType": "COST", "TimeUnit": "MONTHLY", "BudgetLimit": {"Amount": ref("MonthlyBudgetUsd"), "Unit": "USD"}, "CostTypes": {"IncludeCredit": False, "IncludeRefund": False}}, "NotificationsWithSubscribers": [{"Notification": {"NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN", "Threshold": 50, "ThresholdType": "PERCENTAGE"}, "Subscribers": [{"SubscriptionType": "EMAIL", "Address": ref("BudgetEmail")}]}, {"Notification": {"NotificationType": "FORECASTED", "ComparisonOperator": "GREATER_THAN", "Threshold": 100, "ThresholdType": "PERCENTAGE"}, "Subscribers": [{"SubscriptionType": "EMAIL", "Address": ref("BudgetEmail")}]}]})
+R["DlqAlarm"] = resource("CloudWatch::Alarm", {"AlarmName": "luxeretail-prod-dlq-not-empty", "Namespace": "AWS/SQS", "MetricName": "ApproximateNumberOfMessagesVisible", "Dimensions": [{"Name": "QueueName", "Value": att("OrderDlq", "QueueName")}], "ComparisonOperator": "GreaterThanThreshold", "Threshold": 0, "EvaluationPeriods": 1, "Period": 60, "Statistic": "Maximum", "TreatMissingData": "notBreaching", "AlarmActions": [ref("AlertTopic")]})
+R["GatewayErrorAlarm"] = resource("CloudWatch::Alarm", {"AlarmName": "luxeretail-prod-gateway-errors", "Namespace": "AWS/ApiGateway", "MetricName": "5xx", "Dimensions": [{"Name": "ApiId", "Value": ref("HttpApi")}, {"Name": "Stage", "Value": "$default"}], "ComparisonOperator": "GreaterThanThreshold", "Threshold": 5, "EvaluationPeriods": 1, "Period": 300, "Statistic": "Sum", "TreatMissingData": "notBreaching", "AlarmActions": [ref("AlertTopic")]})
+R["Dashboard"] = resource("CloudWatch::Dashboard", {"DashboardName": "luxeretail-prod", "DashboardBody": sub('{"widgets":[{"type":"metric","x":0,"y":0,"width":12,"height":6,"properties":{"title":"API latency","region":"${AWS::Region}","metrics":[["AWS/ApiGateway","Latency","ApiId","${HttpApi}","Stage","$default"]],"period":300,"stat":"Average"}}]}')})
 
 O["ClusterName"] = {"Value": ref("Cluster")}
 O["ApiEndpoint"] = {"Value": att("HttpApi", "ApiEndpoint")}
@@ -230,6 +236,6 @@ for service in SERVICES:
     O[name(service) + "GithubUserName"] = {"Value": ref(name(service) + "GithubUser")}
 
 if __name__ == "__main__":
-    output = HERE / "trial.json"
+    output = HERE / "prod.json"
     output.write_text(json.dumps(t, indent=2) + "\n")
     print(f"Generated {output.name}: {len(R)} resources, {output.stat().st_size} bytes")

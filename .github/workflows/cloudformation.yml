@@ -31,7 +31,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: validate
     runs-on: ubuntu-latest
-    environment: trial
+    environment: prod
     permissions:
       contents: read
     steps:
@@ -53,9 +53,14 @@ jobs:
           IMAGE_BUCKET_NAME: ${{ vars.IMAGE_BUCKET_NAME }}
           BACKUP_BUCKET_NAME: ${{ vars.BACKUP_BUCKET_NAME }}
           CFN_ARTIFACT_BUCKET: ${{ vars.CFN_ARTIFACT_BUCKET }}
+          CALLBACK_URL: ${{ vars.CALLBACK_URL }}
+          CORS_ALLOWED_ORIGINS: ${{ vars.CORS_ALLOWED_ORIGINS }}
         run: |
           for name in BUDGET_EMAIL SES_FROM_EMAIL IMAGE_BUCKET_NAME BACKUP_BUCKET_NAME CFN_ARTIFACT_BUCKET; do
             test -n "${!name}" || { echo "Missing $name"; exit 1; }
+          done
+          for url in "$CALLBACK_URL" "$CORS_ALLOWED_ORIGINS"; do
+            if test -n "$url"; then [[ "$url" == https://* ]] || { echo 'Frontend URLs must use HTTPS'; exit 1; }; fi
           done
       - name: Create a CloudFormation change set
         if: inputs.action == 'plan'
@@ -70,7 +75,7 @@ jobs:
           CORS_ALLOWED_ORIGINS: ${{ vars.CORS_ALLOWED_ORIGINS }}
           MONTHLY_BUDGET_USD: ${{ vars.MONTHLY_BUDGET_USD }}
         run: |
-          args=(cloudformation deploy --template-file cloudformation/trial.json --stack-name luxeretail-trial --s3-bucket "$CFN_ARTIFACT_BUCKET" --capabilities CAPABILITY_NAMED_IAM --no-fail-on-empty-changeset)
+          args=(cloudformation deploy --template-file cloudformation/prod.json --stack-name luxeretail-prod --s3-bucket "$CFN_ARTIFACT_BUCKET" --capabilities CAPABILITY_NAMED_IAM --no-fail-on-empty-changeset)
           args+=(--parameter-overrides "BudgetEmail=$BUDGET_EMAIL" "SesFromEmail=$SES_FROM_EMAIL" "ImageBucketName=$IMAGE_BUCKET_NAME" "BackupBucketName=$BACKUP_BUCKET_NAME")
           if test -n "$CALLBACK_URL"; then args+=("CallbackUrl=$CALLBACK_URL"); fi
           if test -n "$CORS_ALLOWED_ORIGINS"; then args+=("CorsAllowedOrigins=$CORS_ALLOWED_ORIGINS"); fi
@@ -84,17 +89,17 @@ jobs:
         run: |
           test -n "$CHANGE_SET_ID" || { echo 'Provide the reviewed change set ARN'; exit 1; }
           STACK=$(aws cloudformation describe-change-set --change-set-name "$CHANGE_SET_ID" --query StackName --output text)
-          test "$STACK" = luxeretail-trial || { echo 'Change set belongs to another stack'; exit 1; }
+          test "$STACK" = luxeretail-prod || { echo 'Change set belongs to another stack'; exit 1; }
           TYPE=$(aws cloudformation describe-change-set --change-set-name "$CHANGE_SET_ID" --query ChangeSetType --output text)
           aws cloudformation execute-change-set --change-set-name "$CHANGE_SET_ID"
           if test "$TYPE" = CREATE; then
-            aws cloudformation wait stack-create-complete --stack-name luxeretail-trial
+            aws cloudformation wait stack-create-complete --stack-name luxeretail-prod
           else
-            aws cloudformation wait stack-update-complete --stack-name luxeretail-trial
+            aws cloudformation wait stack-update-complete --stack-name luxeretail-prod
           fi
       - name: Sync Cognito client secrets to SSM
         if: inputs.action == 'apply' || inputs.action == 'sync-secrets'
         run: python cloudformation/sync_client_secrets.py
       - name: Show nonsecret outputs
         if: inputs.action == 'apply'
-        run: aws cloudformation describe-stacks --stack-name luxeretail-trial --query 'Stacks[0].Outputs' --output table
+        run: aws cloudformation describe-stacks --stack-name luxeretail-prod --query 'Stacks[0].Outputs' --output table

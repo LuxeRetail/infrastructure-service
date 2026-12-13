@@ -3,7 +3,7 @@ import json
 import subprocess
 
 
-STACK = "luxeretail-trial"
+STACK = "luxeretail-prod"
 CLIENTS = ("product-service", "order-service", "notification-service")
 
 

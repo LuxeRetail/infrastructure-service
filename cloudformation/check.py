@@ -3,7 +3,7 @@ import json
 import re
 from pathlib import Path
 
-path = Path(__file__).with_name("trial.json")
+path = Path(__file__).with_name("prod.json")
 template = json.loads(path.read_text())
 resources = template["Resources"]
 parameters = template["Parameters"]
@@ -29,6 +29,7 @@ def check(value):
 check(template)
 assert len(resources) <= 500
 assert sum(item["Type"] == "AWS::DynamoDB::Table" for item in resources.values()) == 20
+assert all(item["Properties"]["TableName"].startswith("prod_") for item in resources.values() if item["Type"] == "AWS::DynamoDB::Table")
 assert sum(item["Type"] == "AWS::ECS::Service" for item in resources.values()) == 6
 assert sum(item["Type"] == "AWS::ECR::Repository" for item in resources.values()) == 6
 assert "ProductImagesBucket" in resources and "ProductServiceTaskRole" in resources

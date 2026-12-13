@@ -3,5 +3,5 @@ evidence/
 .venv/
 __pycache__/
 *.pyc
-cloudformation/trial.json
+cloudformation/prod.json
 cloudformation/LOCAL-SETUP-VALUES.md

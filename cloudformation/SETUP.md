@@ -1,10 +1,10 @@
 # Deploy LuxeRetail with CloudFormation and GitHub Actions
 
-This guide uses one CloudFormation stack, `luxeretail-trial`, in `ap-southeast-2`. It provisions the six backend ECS services, network, ECR, 20 DynamoDB tables, RDS, Cognito, SQS, SES sender, monitoring, private backup bucket, and public product image bucket. The frontend is separate. [build.py](build.py) generates the deployment template from [dynamodb-tables.json](dynamodb-tables.json), and checks run in CI.
+This guide uses one CloudFormation stack, `luxeretail-prod`, in `ap-southeast-2`. It provisions the six backend ECS services, network, ECR, 20 DynamoDB tables, RDS, Cognito, SQS, SES sender, monitoring, private backup bucket, and public product image bucket. The frontend is separate. [build.py](build.py) generates the deployment template from [dynamodb-tables.json](dynamodb-tables.json), and checks run in CI.
 
 Create the artifact bucket and a programmatic infrastructure IAM user manually in steps 2 and 3. GitHub Actions creates the application stack; email verification and GitHub settings also require manual setup. The HTTP API provides an AWS HTTPS URL, so no domain or ACM certificate is required.
 
-**Free project compatibility:** IAM Identity Providers is unavailable in this project's Free account plan, so this pipeline uses IAM user access keys stored as GitHub **environment secrets**. Create one infrastructure user manually and one limited user per service through the stack. Protect the `trial` environments, rotate the keys after the demonstration, and remove unused keys. Never put a secret access key in this file or in Git. This route does not require upgrading the AWS account. [AWS Free project policy](https://docs.aws.amazon.com/accounts/latest/reference/scps-and-rcps-for-projects.html), [IAM access keys](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html).
+**Free project compatibility:** IAM Identity Providers is unavailable in this project's Free account plan, so this pipeline uses IAM user access keys stored as GitHub **environment secrets**. Create one infrastructure user manually and one limited user per service through the stack. Protect the `prod` environments, rotate the keys after the demonstration, and remove unused keys. Never put a secret access key in this file or in Git. This route does not require upgrading the AWS account. [AWS Free project policy](https://docs.aws.amazon.com/accounts/latest/reference/scps-and-rcps-for-projects.html), [IAM access keys](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html).
 
 ## Credit budget and deployment size
 
@@ -18,23 +18,23 @@ The stack's monthly budget defaults to **$10 gross usage**. Set `MONTHLY_BUDGET_
 
 ## 1. Choose the account and region
 
-1. Sign in to the AWS account you will use for the trial. Enable MFA for your administrator. Set the console region to **Asia Pacific (Sydney), `ap-southeast-2`**.
+1. Sign in to the AWS account you will use for the prod. Enable MFA for your administrator. Set the console region to **Asia Pacific (Sydney), `ap-southeast-2`**.
 2. Record the 12-digit account ID. Confirm your $100 credit balance and expiry in the AWS Console **Cost and Usage** widget or **Billing and Cost Management → Credits**, whichever is shown for your account. The stack has billable RDS, storage and authentication resources even before application traffic.
-3. Use an AWS account that does not already contain resources with names `luxeretail-trial-*` or the 20 DynamoDB table names. If an older deployment exists, migrate/import those resources before deploying this stack.
+3. Use an AWS account that does not already contain resources with names `luxeretail-prod-*` or the 20 DynamoDB table names. If an older deployment exists, migrate/import those resources before deploying this stack.
 
 ## 2. Create the CloudFormation template artifact bucket
 
-In **S3 → Create bucket**, choose a globally unique name such as `luxeretail-trial-cfn-YOUR-ACCOUNT-ID`. Keep all **Block Public Access** settings on, enable versioning and default SSE-S3 encryption. Record the bucket name as `CFN_ARTIFACT_BUCKET`. It stores the uploaded CloudFormation template. Do not use it for product images.
+In **S3 → Create bucket**, choose a globally unique name such as `luxeretail-prod-cfn-YOUR-ACCOUNT-ID`. Keep all **Block Public Access** settings on, enable versioning and default SSE-S3 encryption. Record the bucket name as `CFN_ARTIFACT_BUCKET`. It stores the uploaded CloudFormation template. Do not use it for product images.
 
 ## 3. Create the infrastructure IAM user and access key
 
-In **IAM → IAM users → Create user**, create `luxeretail-trial-infrastructure-github`. Do not enable console access. Attach `AdministratorAccess` for the initial stack bootstrap, because this user must create IAM roles, service users, networking, data stores and compute resources. Restrict the GitHub `trial` environment to `main` and require a reviewer if available. This is a powerful long-lived credential: remove its access key when infrastructure changes are finished, and create a fresh key for later changes.
+In **IAM → IAM users → Create user**, create `luxeretail-prod-infrastructure-github`. Do not enable console access. Attach `AdministratorAccess` for the initial stack bootstrap, because this user must create IAM roles, service users, networking, data stores and compute resources. Restrict the GitHub `prod` environment to `main` and require a reviewer if available. This is a powerful long-lived credential: remove its access key when infrastructure changes are finished, and create a fresh key for later changes.
 
-Open that user → **Security credentials → Access keys → Create access key**. Choose the third-party service/CI use case if shown. Copy the access key ID and secret access key directly into `infrastructure-service` → **Settings → Environments → trial → Environment secrets** as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. The secret is shown only once. Do not paste it into notes, chat or source files.
+Open that user → **Security credentials → Access keys → Create access key**. Choose the third-party service/CI use case if shown. Copy the access key ID and secret access key directly into `infrastructure-service` → **Settings → Environments → prod → Environment secrets** as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. The secret is shown only once. Do not paste it into notes, chat or source files.
 
 ## 4. Set infrastructure GitHub variables
 
-In the `infrastructure-service` GitHub repository, open **Settings → Environments → New environment**, name it `trial`, and restrict deployments to `main`. Add these **environment variables** under `trial`:
+In the `infrastructure-service` GitHub repository, open **Settings → Environments → New environment**, name it `prod`, and restrict deployments to `main`. Add these **environment variables** under `prod`:
 
 | Variable | Value |
 |---|---|
@@ -42,19 +42,19 @@ In the `infrastructure-service` GitHub repository, open **Settings → Environme
 | `CFN_ARTIFACT_BUCKET` | Private bucket from step 2 |
 | `BUDGET_EMAIL` | Your alert email |
 | `SES_FROM_EMAIL` | Email address you will verify for SES |
-| `IMAGE_BUCKET_NAME` | Globally unique lowercase name, e.g. `luxeretail-trial-images-ACCOUNT_ID` |
-| `BACKUP_BUCKET_NAME` | Different globally unique lowercase name, e.g. `luxeretail-trial-backup-ACCOUNT_ID` |
-| `CALLBACK_URL` | Exact frontend OAuth callback URL; optional until frontend is ready |
-| `CORS_ALLOWED_ORIGINS` | Exact frontend origin; optional until frontend is ready |
+| `IMAGE_BUCKET_NAME` | Globally unique lowercase name, e.g. `luxeretail-prod-images-ACCOUNT_ID` |
+| `BACKUP_BUCKET_NAME` | Different globally unique lowercase name, e.g. `luxeretail-prod-backup-ACCOUNT_ID` |
+| `CALLBACK_URL` | Deployed frontend HTTPS OAuth callback URL; leave unset until frontend deployment |
+| `CORS_ALLOWED_ORIGINS` | Deployed frontend HTTPS origin; leave unset until frontend deployment |
 | `MONTHLY_BUDGET_USD` | Optional gross-cost alert threshold; default is `10` |
 
-These entries are nonsecret variables. The two AWS access key values from step 3 belong in the `trial` **environment secrets**, never in variables or Git. [GitHub environment secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets).
+These entries are nonsecret variables. The two AWS access key values from step 3 belong in the `prod` **environment secrets**, never in variables or Git. [GitHub environment secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets).
 
 ## 5. Run the infrastructure pipeline
 
 1. Push this `infrastructure-service` repository to `main`. On push, **AWS infrastructure → validate** generates the template and checks its structure; it does not create AWS resources.
 2. Open **Actions → AWS infrastructure → Run workflow**, select `main`, choose `plan`. The workflow uploads the template and creates a **CloudFormation change set without executing it**.
-3. In AWS **CloudFormation → Stacks → luxeretail-trial → Change sets**, review every create/update/delete. Copy the change set ARN.
+3. In AWS **CloudFormation → Stacks → luxeretail-prod → Change sets**, review every create/update/delete. Copy the change set ARN.
 4. Run the same workflow again with action `apply` and paste that ARN into `change_set_id`. This executes exactly that change set and waits for the stack to finish. The workflow then copies Product, Order and Notification Cognito client secrets into SSM SecureString parameters and displays nonsecret stack outputs.
 5. Confirm the SNS subscription email and verify `SES_FROM_EMAIL` in SES. In the SES sandbox, also verify any test recipient.
 
@@ -64,7 +64,7 @@ The initial stack creates ECS services with **desired count zero** and an unpull
 
 ## 6. Record the API URL and prepare image access
 
-In **CloudFormation → Stacks → luxeretail-trial → Outputs**, copy `ApiEndpoint`. It is an AWS-managed HTTPS URL such as `https://API_ID.execute-api.ap-southeast-2.amazonaws.com`. The HTTP API sends requests through a private VPC Link and Cloud Map to the gateway task. No domain, Route 53 record, or ACM certificate is needed. The URL becomes usable after the gateway service deploys and starts.
+In **CloudFormation → Stacks → luxeretail-prod → Outputs**, copy `ApiEndpoint`. It is an AWS-managed HTTPS URL such as `https://API_ID.execute-api.ap-southeast-2.amazonaws.com`. The HTTP API sends requests through a private VPC Link and Cloud Map to the gateway task. No domain, Route 53 record, or ACM certificate is needed. The URL becomes usable after the gateway service deploys and starts.
 
 The product image bucket grants public `GetObject` only for `products/*`. AWS account or organization S3 Block Public Access settings can override this bucket policy. Check them before the first stack deploy. Keep the artifact and backup buckets private. If your account requires all buckets private, use CloudFront with origin access control before deploying images. [AWS Block Public Access precedence](https://docs.aws.amazon.com/AmazonS3/latest/userguide/configuring-block-public-access-account.html).
 
@@ -72,18 +72,18 @@ The product image bucket grants public `GetObject` only for `products/*`. AWS ac
 
 Repeat for `user-service`, `product-service`, `inventory-service`, `order-service`, `notification-service`, and `api-gateway`. Their repository names must match exactly. In each repository:
 
-1. **Settings → Environments → New environment → `trial`**, restrict to `main`.
-2. Add these **environment variables**: `AWS_REGION=ap-southeast-2`, `ECS_CLUSTER=luxeretail-trial`, `ECS_SERVICE=REPOSITORY_NAME`, and `ECR_REPOSITORY=luxeretail-trial/REPOSITORY_NAME`.
-3. In AWS **IAM → IAM users**, open the service's `luxeretail-trial-REPOSITORY_NAME-github` user created by CloudFormation. Under **Security credentials**, create an access key. Put its two values directly into that repository's `trial` **environment secrets** as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Use only the matching service user; do not reuse the infrastructure key.
+1. **Settings → Environments → New environment → `prod`**, restrict to `main`.
+2. Add these **environment variables**: `AWS_REGION=ap-southeast-2`, `ECS_CLUSTER=luxeretail-prod`, `ECS_SERVICE=REPOSITORY_NAME`, and `ECR_REPOSITORY=luxeretail-prod/REPOSITORY_NAME`.
+3. In AWS **IAM → IAM users**, open the service's `luxeretail-prod-REPOSITORY_NAME-github` user created by CloudFormation. Under **Security credentials**, create an access key. Put its two values directly into that repository's `prod` **environment secrets** as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Use only the matching service user; do not reuse the infrastructure key.
 4. Under **Settings → Secrets and variables → Actions → Variables**, add repository variables `SONAR_ORG` and `SONAR_PROJECT_KEY`. Under **Secrets**, add repository secret `SONAR_TOKEN` from the matching Sonar project.
-5. Add repository variable `ENABLE_AWS_DEPLOY=true` only after the stack, Sonar project, and environment secrets/variables exist. This value must be a **repository variable** because the workflow checks it before entering the `trial` environment.
+5. Add repository variable `ENABLE_AWS_DEPLOY=true` only after the stack, Sonar project, and environment secrets/variables exist. This value must be a **repository variable** because the workflow checks it before entering the `prod` environment.
 6. Push each service to `main` in this order: User, Product, Inventory, Order, Notification, Gateway. Their workflows run Maven, Sonar, Trivy, ECR publish, owned migrations, ECS rollout and revision verification. Product's image includes the S3 upload endpoint.
 
 AWS keys are stored only in protected GitHub environment secrets. Service IAM users are created by CloudFormation with permissions scoped to their deployment resources; their keys are created manually and are not CloudFormation outputs.
 
 ### Match each IAM user to its GitHub repository
 
-Find the usernames in **AWS Console → CloudFormation → Stacks → luxeretail-trial → Outputs** after infrastructure `apply`. Open each user in IAM, create its access key, and put the two values into the matching repository's `trial` **environment secrets**. Do not swap keys between repositories.
+Find the usernames in **AWS Console → CloudFormation → Stacks → luxeretail-prod → Outputs** after infrastructure `apply`. Open each user in IAM, create its access key, and put the two values into the matching repository's `prod` **environment secrets**. Do not swap keys between repositories.
 
 | CloudFormation output | GitHub repository |
 |---|---|
@@ -94,13 +94,13 @@ Find the usernames in **AWS Console → CloudFormation → Stacks → luxeretail
 | `NotificationServiceGithubUserName` | `LuxeRetail/notification-service` |
 | `ApiGatewayGithubUserName` | `LuxeRetail/api-gateway` |
 
-For **each** of those six repositories, also put `AWS_REGION=ap-southeast-2`, `ECS_CLUSTER=luxeretail-trial`, `ECS_SERVICE=` followed by that repository's name, and `ECR_REPOSITORY=luxeretail-trial/` followed by the same name in **trial → Environment variables**. Put `SONAR_ORG` and that repository's `SONAR_PROJECT_KEY` in **Settings → Secrets and variables → Actions → Variables**, and put its Sonar token in **Actions → Secrets** as `SONAR_TOKEN`. The token comes from Sonar, not AWS. Finally set repository variable `ENABLE_AWS_DEPLOY=true`. A push to `main` runs the workflow; its Sonar gate runs on a main push even before AWS deployment is enabled, so set the Sonar values first.
+For **each** of those six repositories, also put `AWS_REGION=ap-southeast-2`, `ECS_CLUSTER=luxeretail-prod`, `ECS_SERVICE=` followed by that repository's name, and `ECR_REPOSITORY=luxeretail-prod/` followed by the same name in **prod → Environment variables**. Put `SONAR_ORG` and that repository's `SONAR_PROJECT_KEY` in **Settings → Secrets and variables → Actions → Variables**, and put its Sonar token in **Actions → Secrets** as `SONAR_TOKEN`. The token comes from Sonar, not AWS. Finally set repository variable `ENABLE_AWS_DEPLOY=true`. A push to `main` runs the workflow; its Sonar gate runs on a main push even before AWS deployment is enabled, so set the Sonar values first.
 
 The stack's `UserPoolId`, `WebClientId` and `CognitoDomain` outputs are for a future frontend OAuth configuration. `ApiEndpoint` is the backend URL; copy it to your frontend API configuration when that UI is implemented. `ImageBucketName` is where Product uploads images. The infrastructure pipeline copies Cognito M2M secrets into SSM, and RDS manages the database password in Secrets Manager; **do not copy those secret values into GitHub**.
 
 ## 8. Verify the application
 
-Check ECS cluster `luxeretail-trial`: all six services should have one running task and no service should use a `bootstrap` image. Check `/actuator/health/readiness` through HTTPS, then sign in through Cognito. Assign test users to ADMIN, STAFF or CUSTOMER groups. Create a product and upload an image with `POST /api/products/{id}/image` as multipart `file`. Confirm Product GET returns the URL, the object exists under `products/{id}/` in `IMAGE_BUCKET_NAME`, and the image URL loads publicly. Check RDS orders, SQS messages, Notification logs, SES delivery and CloudWatch alarms separately. A green infrastructure pipeline proves resource creation, not application health.
+Check ECS cluster `luxeretail-prod`: all six services should have one running task and no service should use a `bootstrap` image. Check `/actuator/health/readiness` through HTTPS, then sign in through Cognito. Assign test users to ADMIN, STAFF or CUSTOMER groups. Create a product and upload an image with `POST /api/products/{id}/image` as multipart `file`. Confirm Product GET returns the URL, the object exists under `products/{id}/` in `IMAGE_BUCKET_NAME`, and the image URL loads publicly. Check RDS orders, SQS messages, Notification logs, SES delivery and CloudWatch alarms separately. A green infrastructure pipeline proves resource creation, not application health.
 
 The current `frontend` directory is a Next.js starter page. This stack deploys the **backend** only; a storefront/admin UI and its hosting are separate work before a customer-facing project is complete.
 
