@@ -5,8 +5,8 @@ project     = "luxeretail"
 environment = "prod"
 aws_region  = "ap-southeast-2"
 
-vpc_cidr   = "10.42.0.0/16"
-az_count   = 2
+vpc_cidr = "10.42.0.0/16"
+az_count = 2
 # One NAT gateway per AZ for availability. Set true only for a disposable stack.
 single_nat_gateway = false
 
@@ -28,9 +28,9 @@ ses_from_email = "orders@example.com"
 alert_email    = "ops@example.com"
 
 # Keep 2 for production. One AZ is only for a disposable environment.
-db_multi_az            = true
-db_instance_class      = "db.t4g.medium"
-db_allocated_storage   = 20
+db_multi_az              = true
+db_instance_class        = "db.t4g.medium"
+db_allocated_storage     = 20
 db_max_allocated_storage = 100
 db_backup_retention_days = 7
 
@@ -39,9 +39,9 @@ image_tag = "latest"
 #   "order-service" = "a1b2c3d"
 # }
 
-enable_waf               = true
-enable_ecs_exec          = false
+enable_waf                   = true
+enable_ecs_exec              = false
 dynamodb_deletion_protection = true
-alb_deletion_protection  = true
-rds_deletion_protection  = true
-log_retention_days       = 30
+alb_deletion_protection      = true
+rds_deletion_protection      = true
+log_retention_days           = 30
