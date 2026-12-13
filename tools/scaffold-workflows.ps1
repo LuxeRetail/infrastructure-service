@@ -491,6 +491,9 @@ jobs:
           # rate-limits from CI IPs. Dependencies are covered by dependency-review,
           # Dependabot and the image scan in the deploy workflow.
           skip-files: '**/pom.xml'
+          # Terraform is covered by the dedicated config scan below, which
+          # applies the documented exceptions in terraform/.trivyignore.
+          skip-dirs: 'terraform'
           scanners: secret,misconfig
           severity: CRITICAL
           ignore-unfixed: true
@@ -501,6 +504,7 @@ jobs:
         with:
           scan-type: config
           scan-ref: terraform
+          trivyignores: .trivyignore
           severity: CRITICAL
           exit-code: '1'
           format: table

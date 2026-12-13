@@ -1,0 +1,14 @@
+# Trivy misconfiguration exceptions for the Terraform stack.
+#
+# Every entry here is a deliberate design decision. Do not add an exception
+# without a reason and a review date.
+
+# The HTTP listener exists for two reasons: (1) bootstrap before an ACM
+# certificate is issued, and (2) redirecting port 80 to 443 once HTTPS is on.
+# In production HTTPS is enabled via acm_certificate_arn or Route 53.
+AWS-0054
+
+# ECS tasks need unrestricted egress through the NAT gateway to pull images
+# from ECR and call AWS APIs (S3, SES, Cognito, CloudWatch). Ingress is
+# restricted to the ALB security group; egress is intentionally open.
+AWS-0104
