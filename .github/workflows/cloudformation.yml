@@ -74,12 +74,17 @@ jobs:
           CALLBACK_URL: ${{ vars.CALLBACK_URL }}
           CORS_ALLOWED_ORIGINS: ${{ vars.CORS_ALLOWED_ORIGINS }}
           MONTHLY_BUDGET_USD: ${{ vars.MONTHLY_BUDGET_USD }}
+          TRACE_UI_CIDR: ${{ vars.TRACE_UI_CIDR }}
         run: |
           args=(cloudformation deploy --template-file cloudformation/prod.json --stack-name luxeretail-prod --s3-bucket "$CFN_ARTIFACT_BUCKET" --capabilities CAPABILITY_NAMED_IAM --no-fail-on-empty-changeset)
           args+=(--parameter-overrides "BudgetEmail=$BUDGET_EMAIL" "SesFromEmail=$SES_FROM_EMAIL" "ImageBucketName=$IMAGE_BUCKET_NAME" "BackupBucketName=$BACKUP_BUCKET_NAME")
           if test -n "$CALLBACK_URL"; then args+=("CallbackUrl=$CALLBACK_URL"); fi
           if test -n "$CORS_ALLOWED_ORIGINS"; then args+=("CorsAllowedOrigins=$CORS_ALLOWED_ORIGINS"); fi
           if test -n "$MONTHLY_BUDGET_USD"; then args+=("MonthlyBudgetUsd=$MONTHLY_BUDGET_USD"); fi
+          if test -n "$TRACE_UI_CIDR"; then args+=("TraceUiCidr=$TRACE_UI_CIDR"); fi
+          # Keep running services on their current images and counts instead of the bootstrap tag.
+          while read -r override; do args+=("$override"); done < <(python cloudformation/current_images.py)
+          args+=("DesiredCount=1")
           args+=(--no-execute-changeset)
           aws "${args[@]}"
       - name: Apply the reviewed change set
