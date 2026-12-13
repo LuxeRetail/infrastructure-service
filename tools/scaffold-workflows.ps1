@@ -5,7 +5,8 @@
 # from the repository it lives in. order-service is the only service with a
 # database migration step. Re-run this script after adding a new service.
 #
-# Usage: pwsh infrastructure-service/tools/scaffold-workflows.ps1
+# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File infrastructure-service/tools/scaffold-workflows.ps1
+# (PowerShell 5.1 or newer; the script writes UTF-8 without a BOM.)
 
 $ErrorActionPreference = "Stop"
 $root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
