@@ -33,13 +33,16 @@ Write-Host "`n== Combined checkout check (order -> inventory -> SQS -> notificat
 Write-Host "baseUrl=$BaseUrl sku=$Sku location=$LocationId quantity=$Quantity`n"
 
 # 1) health -----------------------------------------------------------------
-foreach ($svc in @("order-service", "inventory-service", "notification-service", "user-service")) {
-    try {
-        $h = Invoke-RestMethod -Uri "$BaseUrl/health/$svc" -TimeoutSec 5
-        if ($h.status -eq "UP") { Pass "$svc health UP" } else { Fail "$svc health is $($h.status)" }
-    } catch {
-        Fail "$svc health request failed: $($_.Exception.Message)"
-    }
+# Services restart when the compose profile changes, so wait for each one
+# instead of assuming they are already serving.
+foreach ($svc in @("order-service", "inventory-service", "notification-service", "user-service", "product-service")) {
+    $h = Wait-Until {
+        try {
+            $r = Invoke-RestMethod -Uri "$BaseUrl/health/$svc" -TimeoutSec 5
+            if ($r.status -eq "UP") { $r } else { $null }
+        } catch { $null }
+    } 90
+    if ($h) { Pass "$svc health UP" } else { Fail "$svc health did not become UP" }
 }
 if ($script:failures -gt 0) { Write-Host "`nStack is not ready. Start it with: docker compose up -d --build" -ForegroundColor Yellow; exit 1 }
 
