@@ -14,15 +14,39 @@ Run `.\tools\start-local.ps1`, then
 | `terraform/` | AWS stack: VPC, ECS Fargate, ALB/WAF, RDS, DynamoDB, SQS, Cognito, SES, IAM and alarms |
 | `terraform-ec2/` | Low-cost single-host AWS stack: one EC2 instance running the Compose stack behind Caddy (~$49/month) |
 | `deploy/ec2/` | Bootstrap script and Compose overrides used by `terraform-ec2` |
+| `deploy/ec2/publish-ecr.sh` | Mirrors the host's running images to ECR (one repository per service) |
 | `docs/production-readiness.md` | Deploy, rollback, inventory cutover, secrets rotation and go-live checklist |
 | `docs/disaster-recovery.md` | RTO/RPO, RDS/DynamoDB restore, region rebuild and game days |
-| `docs/devsecops.md` | CI security gates: gitleaks, Trivy, CodeQL, dependency review, image scan |
+| `docs/devsecops.md` | CI/CD: SonarCloud, gitleaks, Trivy, CodeQL, dependency review, image scans |
+| `docs/viva-evidence.md` | Demo script, console tour and evidence index for the single-host deployment |
+| `tools/aws-viva-evidence.py` | Collects the live evidence pack (AWS inventory + docker/health over SSM) |
 | `tools/scaffold-workflows.ps1` | Regenerates the per-repository GitHub Actions workflows |
 
 The ECS Terraform module is credential-ready and has passed `terraform fmt` and
 `terraform validate`, but it has **not** been planned or applied against an AWS
 account yet. See `terraform/README.md` for the bootstrap order. `terraform-ec2`
 is the demo/low-cost alternative; see `terraform-ec2/README.md`.
+
+## CI/CD
+
+`tools/scaffold-workflows.ps1` is the single source of truth for the GitHub
+Actions workflows in the seven application repositories. Re-run it after
+changing a shared workflow:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\scaffold-workflows.ps1
+```
+
+Each Java service and the frontend gets:
+
+- `ci.yml` – build + tests, JaCoCo coverage (Java), SonarCloud analysis.
+- `security.yml` – gitleaks, Trivy filesystem/Terraform scans (table + SARIF),
+  CodeQL, dependency review, `npm audit` for the frontend.
+- `deploy.yml` – image build, Trivy deploy gate, ECS revision and smoke test.
+
+SonarCloud turns on automatically once `SONAR_TOKEN` (secret) and
+`SONAR_ORGANIZATION` (variable) exist in the repository. Details and the full
+secret/variable list are in `docs/devsecops.md`.
 
 ## Services
 

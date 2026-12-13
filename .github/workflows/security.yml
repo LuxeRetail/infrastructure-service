@@ -18,6 +18,7 @@ concurrency:
 jobs:
   secrets:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,8 +31,12 @@ jobs:
 
   dependencies:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare SARIF directory
+        if: always()
+        run: mkdir -p trivy-sarif
       - name: Trivy filesystem scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -68,10 +73,53 @@ jobs:
           severity: CRITICAL
           exit-code: '1'
           format: table
+      - name: Trivy filesystem scan (SARIF)
+        if: always()
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          skip-files: '**/pom.xml'
+          skip-dirs: 'terraform,terraform-ec2,deploy/ec2'
+          scanners: secret,misconfig
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: sarif
+          output: trivy-sarif/fs.sarif
+          exit-code: '0'
+      - name: Trivy infrastructure scan (ECS, SARIF)
+        if: always()
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          scan-ref: terraform
+          trivyignores: terraform/.trivyignore
+          severity: CRITICAL,HIGH
+          format: sarif
+          output: trivy-sarif/terraform.sarif
+          exit-code: '0'
+      - name: Trivy infrastructure scan (EC2, SARIF)
+        if: always()
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          scan-ref: terraform-ec2
+          trivyignores: terraform-ec2/.trivyignore
+          severity: CRITICAL,HIGH
+          format: sarif
+          output: trivy-sarif/terraform-ec2.sarif
+          exit-code: '0'
+      - name: Upload Trivy results to code scanning
+        if: always() && hashFiles('trivy-sarif/*.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-sarif/
+          category: trivy
 
   dependency-review:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/dependency-review-action@v4

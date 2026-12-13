@@ -47,8 +47,17 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
+      SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+      SONAR_QUALITY_GATE_WAIT: ${{ vars.SONAR_QUALITY_GATE_WAIT }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # SonarCloud blames new lines; shallow clones break its SCM integration.
+          fetch-depth: 0
 
       - uses: actions/setup-java@v4
         with:
@@ -56,8 +65,32 @@ jobs:
           java-version: '17'
           cache: maven
 
-      - name: Build and test
+      # JaCoCo (pom.xml) writes target/site/jacoco/jacoco.xml during verify.
+      - name: Build, test and measure coverage
         run: mvn -B -ntp verify
+
+      # Activated by repository settings: secret SONAR_TOKEN and variable
+      # SONAR_ORGANIZATION. Without them the job still builds, so a fork or a
+      # fresh clone is not blocked while SonarCloud is being set up.
+      - name: SonarCloud analysis
+        if: env.SONAR_TOKEN != '' && env.SONAR_ORGANIZATION != ''
+        env:
+          PROJECT_KEY: ${{ env.SONAR_PROJECT_KEY }}
+        run: |
+          KEY="${PROJECT_KEY:-${GITHUB_REPOSITORY//\//_}}"
+          mvn -B -ntp sonar:sonar \
+            -Dsonar.host.url=https://sonarcloud.io \
+            -Dsonar.organization="$SONAR_ORGANIZATION" \
+            -Dsonar.projectKey="$KEY" \
+            -Dsonar.qualitygate.wait="${SONAR_QUALITY_GATE_WAIT:-false}"
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: target/surefire-reports
+          if-no-files-found: ignore
 '@
 
 $frontendCi = @'
@@ -77,10 +110,17 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       NEXT_TELEMETRY_DISABLED: '1'
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
+      SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+      SONAR_QUALITY_GATE_WAIT: ${{ vars.SONAR_QUALITY_GATE_WAIT }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -92,6 +132,20 @@ jobs:
       - run: npm run lint
 
       - run: npm run build
+
+      - name: Resolve SonarCloud project key
+        id: sonar
+        if: env.SONAR_TOKEN != '' && env.SONAR_ORGANIZATION != ''
+        run: echo "key=${SONAR_PROJECT_KEY:-${GITHUB_REPOSITORY//\//_}}" >> "$GITHUB_OUTPUT"
+
+      - name: SonarCloud analysis
+        if: env.SONAR_TOKEN != '' && env.SONAR_ORGANIZATION != ''
+        uses: SonarSource/sonarqube-scan-action@v8.5.1
+        with:
+          args: >
+            -Dsonar.organization=${{ env.SONAR_ORGANIZATION }}
+            -Dsonar.projectKey=${{ steps.sonar.outputs.key }}
+            -Dsonar.qualitygate.wait=${{ vars.SONAR_QUALITY_GATE_WAIT || 'false' }}
 '@
 
 $deploy = @'
@@ -112,6 +166,7 @@ on:
 permissions:
   id-token: write
   contents: read
+  security-events: write
 
 concurrency:
   group: deploy-${{ github.repository }}
@@ -128,6 +183,7 @@ env:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment: production
     steps:
       - uses: actions/checkout@v4
@@ -167,12 +223,16 @@ jobs:
           TAG="${INPUT_TAG:-$GITHUB_SHA}"
           IMAGE="$REGISTRY/$ECR_REPOSITORY:$TAG"
 
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
           if [ -z "$INPUT_TAG" ]; then
-            aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
             docker build -t "$IMAGE" .
             docker push "$IMAGE"
             docker tag "$IMAGE" "$REGISTRY/$ECR_REPOSITORY:latest"
             docker push "$REGISTRY/$ECR_REPOSITORY:latest"
+          else
+            # Deploying an existing tag: fetch it so Trivy can scan the exact
+            # bytes that are about to be released.
+            docker pull "$IMAGE"
           fi
 
           echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
@@ -180,7 +240,7 @@ jobs:
 
       # Gate the deploy on the image itself. ECR scan-on-push is advisory; this
       # step blocks a revision with unfixed critical vulnerabilities.
-      - name: Scan image
+      - name: Scan image (deploy gate)
         if: github.event_name != 'workflow_dispatch' || inputs.task_revision == ''
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -190,6 +250,27 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
           format: table
+
+      # Same image, full HIGH+CRITICAL report for the Security tab. Advisory
+      # (exit-code 0) so one inherited base-image CVE does not hide the rest.
+      - name: Scan image (SARIF)
+        if: always() && steps.image.outputs.image != '' && (github.event_name != 'workflow_dispatch' || inputs.task_revision == '')
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ steps.image.outputs.image }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: sarif
+          output: trivy-image.sarif
+          exit-code: '0'
+
+      - name: Upload image scan to code scanning
+        if: always() && hashFiles('trivy-image.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image
 
       - name: Register task definition
         if: github.event_name != 'workflow_dispatch' || inputs.task_revision == ''
@@ -249,7 +330,7 @@ jobs:
         env:
           SMOKE_URL: ${{ vars.SMOKE_URL }}
         run: |
-          for attempt in $(seq 1 10); do
+          for _ in $(seq 1 10); do
             if curl -fsS "$SMOKE_URL"; then
               exit 0
             fi
@@ -309,6 +390,7 @@ concurrency:
 jobs:
   secrets:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -321,8 +403,12 @@ jobs:
 
   dependencies:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare SARIF directory
+        if: always()
+        run: mkdir -p trivy-sarif
       - name: Trivy filesystem scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -337,9 +423,29 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
           format: table
+      - name: Trivy filesystem scan (SARIF)
+        if: always()
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          skip-files: '**/pom.xml'
+          scanners: secret,misconfig
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: sarif
+          output: trivy-sarif/fs.sarif
+          exit-code: '0'
+      - name: Upload Trivy results to code scanning
+        if: always() && hashFiles('trivy-sarif/*.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-sarif/
+          category: trivy
 
   codeql:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: github/codeql-action/init@v3
@@ -358,6 +464,7 @@ jobs:
   dependency-review:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/dependency-review-action@v4
@@ -386,6 +493,7 @@ concurrency:
 jobs:
   secrets:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -398,25 +506,48 @@ jobs:
 
   dependencies:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare SARIF directory
+        if: always()
+        run: mkdir -p trivy-sarif
       - name: Trivy filesystem scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
-          # Trivy resolves pom.xml parents over the network, which Maven Central
-          # rate-limits from CI IPs. Dependencies are covered by dependency-review,
-          # Dependabot and the image scan in the deploy workflow.
-          skip-files: '**/pom.xml'
+          # node_modules and .next are build output; npm-audit covers the
+          # dependency tree and CodeQL covers the source.
+          skip-dirs: 'node_modules,.next,coverage'
           scanners: secret,misconfig
           severity: CRITICAL
           ignore-unfixed: true
           exit-code: '1'
           format: table
+      - name: Trivy filesystem scan (SARIF)
+        if: always()
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          skip-dirs: 'node_modules,.next,coverage'
+          scanners: secret,misconfig
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: sarif
+          output: trivy-sarif/fs.sarif
+          exit-code: '0'
+      - name: Upload Trivy results to code scanning
+        if: always() && hashFiles('trivy-sarif/*.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-sarif/
+          category: trivy
 
   npm-audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -429,6 +560,7 @@ jobs:
 
   codeql:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: github/codeql-action/init@v3
@@ -440,6 +572,7 @@ jobs:
   dependency-review:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/dependency-review-action@v4
@@ -468,6 +601,7 @@ concurrency:
 jobs:
   secrets:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -480,8 +614,12 @@ jobs:
 
   dependencies:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare SARIF directory
+        if: always()
+        run: mkdir -p trivy-sarif
       - name: Trivy filesystem scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -518,10 +656,53 @@ jobs:
           severity: CRITICAL
           exit-code: '1'
           format: table
+      - name: Trivy filesystem scan (SARIF)
+        if: always()
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          skip-files: '**/pom.xml'
+          skip-dirs: 'terraform,terraform-ec2,deploy/ec2'
+          scanners: secret,misconfig
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: sarif
+          output: trivy-sarif/fs.sarif
+          exit-code: '0'
+      - name: Trivy infrastructure scan (ECS, SARIF)
+        if: always()
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          scan-ref: terraform
+          trivyignores: terraform/.trivyignore
+          severity: CRITICAL,HIGH
+          format: sarif
+          output: trivy-sarif/terraform.sarif
+          exit-code: '0'
+      - name: Trivy infrastructure scan (EC2, SARIF)
+        if: always()
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          scan-ref: terraform-ec2
+          trivyignores: terraform-ec2/.trivyignore
+          severity: CRITICAL,HIGH
+          format: sarif
+          output: trivy-sarif/terraform-ec2.sarif
+          exit-code: '0'
+      - name: Upload Trivy results to code scanning
+        if: always() && hashFiles('trivy-sarif/*.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-sarif/
+          category: trivy
 
   dependency-review:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/dependency-review-action@v4
@@ -583,6 +764,27 @@ updates:
       interval: weekly
 '@
 
+$javaSonar = @'
+# SonarCloud project settings. `sonar.organization` and `sonar.projectKey` are
+# supplied by CI (repository variable SONAR_ORGANIZATION and either
+# SONAR_PROJECT_KEY or the derived owner_repository key).
+sonar.sources=src/main/java
+sonar.tests=src/test/java
+sonar.java.binaries=target/classes
+sonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml
+sonar.exclusions=**/target/**
+sonar.sourceEncoding=UTF-8
+'@
+
+$frontendSonar = @'
+# SonarCloud project settings. `sonar.organization` and `sonar.projectKey` are
+# supplied by CI (repository variable SONAR_ORGANIZATION and either
+# SONAR_PROJECT_KEY or the derived owner_repository key).
+sonar.sources=app,lib
+sonar.exclusions=public/**/*.svg,**/*.test.ts,**/*.test.tsx
+sonar.sourceEncoding=UTF-8
+'@
+
 $javaServices = @(
     "api-gateway",
     "user-service",
@@ -598,12 +800,14 @@ foreach ($service in $javaServices) {
     Write-Workflow -Repository $service -Name "deploy.yml" -Content $content
     Write-Workflow -Repository $service -Name "security.yml" -Content $javaSecurity
     Write-RepoFile -Repository $service -RelativePath ".github\dependabot.yml" -Content $javaDependabot
+    Write-RepoFile -Repository $service -RelativePath "sonar-project.properties" -Content $javaSonar
 }
 
 Write-Workflow -Repository "frontend" -Name "ci.yml" -Content $frontendCi
 Write-Workflow -Repository "frontend" -Name "deploy.yml" -Content $deploy
 Write-Workflow -Repository "frontend" -Name "security.yml" -Content $frontendSecurity
 Write-RepoFile -Repository "frontend" -RelativePath ".github\dependabot.yml" -Content $frontendDependabot
+Write-RepoFile -Repository "frontend" -RelativePath "sonar-project.properties" -Content $frontendSonar
 
 Write-Workflow -Repository "infrastructure-service" -Name "security.yml" -Content $infraSecurity
 Write-RepoFile -Repository "infrastructure-service" -RelativePath ".github\dependabot.yml" -Content $infraDependabot
