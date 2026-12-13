@@ -34,7 +34,6 @@ jobs:
     environment: trial
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -43,39 +42,36 @@ jobs:
       - run: python cloudformation/build.py
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_INFRA_ROLE_ARN }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ vars.AWS_REGION }}
       - name: Check settings
         if: inputs.action == 'plan'
         env:
-          GITHUB_OWNER: ${{ vars.GITHUB_OWNER }}
           BUDGET_EMAIL: ${{ vars.BUDGET_EMAIL }}
           SES_FROM_EMAIL: ${{ vars.SES_FROM_EMAIL }}
           IMAGE_BUCKET_NAME: ${{ vars.IMAGE_BUCKET_NAME }}
           BACKUP_BUCKET_NAME: ${{ vars.BACKUP_BUCKET_NAME }}
-          GITHUB_OIDC_PROVIDER_ARN: ${{ vars.GITHUB_OIDC_PROVIDER_ARN }}
           CFN_ARTIFACT_BUCKET: ${{ vars.CFN_ARTIFACT_BUCKET }}
         run: |
-          for name in GITHUB_OWNER BUDGET_EMAIL SES_FROM_EMAIL IMAGE_BUCKET_NAME BACKUP_BUCKET_NAME GITHUB_OIDC_PROVIDER_ARN CFN_ARTIFACT_BUCKET; do
+          for name in BUDGET_EMAIL SES_FROM_EMAIL IMAGE_BUCKET_NAME BACKUP_BUCKET_NAME CFN_ARTIFACT_BUCKET; do
             test -n "${!name}" || { echo "Missing $name"; exit 1; }
           done
       - name: Create a CloudFormation change set
         if: inputs.action == 'plan'
         env:
           AWS_REGION: ${{ vars.AWS_REGION }}
-          GITHUB_OWNER: ${{ vars.GITHUB_OWNER }}
           BUDGET_EMAIL: ${{ vars.BUDGET_EMAIL }}
           SES_FROM_EMAIL: ${{ vars.SES_FROM_EMAIL }}
           IMAGE_BUCKET_NAME: ${{ vars.IMAGE_BUCKET_NAME }}
           BACKUP_BUCKET_NAME: ${{ vars.BACKUP_BUCKET_NAME }}
-          GITHUB_OIDC_PROVIDER_ARN: ${{ vars.GITHUB_OIDC_PROVIDER_ARN }}
           CFN_ARTIFACT_BUCKET: ${{ vars.CFN_ARTIFACT_BUCKET }}
           CALLBACK_URL: ${{ vars.CALLBACK_URL }}
           CORS_ALLOWED_ORIGINS: ${{ vars.CORS_ALLOWED_ORIGINS }}
           MONTHLY_BUDGET_USD: ${{ vars.MONTHLY_BUDGET_USD }}
         run: |
           args=(cloudformation deploy --template-file cloudformation/trial.json --stack-name luxeretail-trial --s3-bucket "$CFN_ARTIFACT_BUCKET" --capabilities CAPABILITY_NAMED_IAM --no-fail-on-empty-changeset)
-          args+=(--parameter-overrides "GithubOwner=$GITHUB_OWNER" "BudgetEmail=$BUDGET_EMAIL" "SesFromEmail=$SES_FROM_EMAIL" "ImageBucketName=$IMAGE_BUCKET_NAME" "BackupBucketName=$BACKUP_BUCKET_NAME" "GithubOidcProviderArn=$GITHUB_OIDC_PROVIDER_ARN")
+          args+=(--parameter-overrides "BudgetEmail=$BUDGET_EMAIL" "SesFromEmail=$SES_FROM_EMAIL" "ImageBucketName=$IMAGE_BUCKET_NAME" "BackupBucketName=$BACKUP_BUCKET_NAME")
           if test -n "$CALLBACK_URL"; then args+=("CallbackUrl=$CALLBACK_URL"); fi
           if test -n "$CORS_ALLOWED_ORIGINS"; then args+=("CorsAllowedOrigins=$CORS_ALLOWED_ORIGINS"); fi
           if test -n "$MONTHLY_BUDGET_USD"; then args+=("MonthlyBudgetUsd=$MONTHLY_BUDGET_USD"); fi

@@ -36,7 +36,6 @@ t = {
     "AWSTemplateFormatVersion": "2010-09-09",
     "Description": "LuxeRetail trial backend, including product image delivery",
     "Parameters": {
-        "GithubOwner": {"Type": "String", "AllowedPattern": "[A-Za-z0-9-]+", "Description": "Owner of six service repositories"},
         "BudgetEmail": {"Type": "String"},
         "SesFromEmail": {"Type": "String"},
         "CorsAllowedOrigins": {"Type": "String", "Default": "http://localhost:3000"},
@@ -46,7 +45,6 @@ t = {
         "EnablePitr": {"Type": "String", "Default": "false", "AllowedValues": ["true", "false"]},
         "ImageBucketName": {"Type": "String", "Description": "Globally unique, lowercase S3 name for public product images"},
         "BackupBucketName": {"Type": "String", "Description": "Globally unique, lowercase S3 name for private backups"},
-        "GithubOidcProviderArn": {"Type": "String", "Description": "Existing GitHub OIDC provider ARN created in the bootstrap step"},
     },
     "Conditions": {
         "UsePitr": {"Fn::Equals": [ref("EnablePitr"), "true"]},
@@ -199,15 +197,14 @@ for service, port in SERVICES.items():
         service_props["ServiceRegistries"] = [{"RegistryArn": att(sid + "DiscoveryService", "Arn"), "ContainerName": service, "ContainerPort": port}]
     R[sid + "Service"] = resource("ECS::Service", service_props)
 
-# One GitHub OIDC role per service; the infrastructure deploy role is bootstrapped manually.
+# One limited programmatic IAM user per service; access keys are created manually.
 for service in SERVICES:
     sid = name(service)
-    trust = policy([{ "Effect": "Allow", "Principal": {"Federated": ref("GithubOidcProviderArn")}, "Action": "sts:AssumeRoleWithWebIdentity", "Condition": {"StringEquals": {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com", "token.actions.githubusercontent.com:sub": sub("repo:${GithubOwner}/" + service + ":environment:trial")}}}])
     statements = [allow("ecr:GetAuthorizationToken", "*"), allow(["ecr:BatchCheckLayerAvailability", "ecr:CompleteLayerUpload", "ecr:InitiateLayerUpload", "ecr:PutImage", "ecr:UploadLayerPart", "ecr:DescribeImages", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"], att(sid + "Repository", "Arn")), allow(["ecs:RegisterTaskDefinition", "ecs:DescribeTaskDefinition"], "*"), allow(["ecs:UpdateService", "ecs:DescribeServices"], ref(sid + "Service")), allow("iam:PassRole", [att(sid + "ExecutionRole", "Arn"), att(sid + "TaskRole", "Arn")], Condition={"StringEquals": {"iam:PassedToService": "ecs-tasks.amazonaws.com"}})]
     if service in ("user-service", "product-service", "inventory-service", "notification-service"):
         arns = [att("Table" + name(table), "Arn") for table, schema in SCHEMAS.items() if schema["owner"] == service]
         statements.append(allow(["dynamodb:CreateTable", "dynamodb:DescribeTable", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Scan", "dynamodb:Query", "dynamodb:BatchWriteItem", "dynamodb:TransactWriteItems"], arns))
-    R[sid + "GithubRole"] = resource("IAM::Role", {"RoleName": "luxeretail-trial-" + service + "-github", "AssumeRolePolicyDocument": trust, "Policies": [{"PolicyName": "Deploy", "PolicyDocument": policy(statements)}]})
+    R[sid + "GithubUser"] = resource("IAM::User", {"UserName": "luxeretail-trial-" + service + "-github", "Policies": [{"PolicyName": "Deploy", "PolicyDocument": policy(statements)}]})
 
 for item in R.values():
     if item["Type"] == "AWS::IAM::Role" and item["Properties"].get("Policies") == []:
@@ -230,7 +227,7 @@ O["BackupBucketName"] = {"Value": ref("BackupBucketName")}
 O["OrderQueueUrl"] = {"Value": ref("OrderQueue")}
 O["DatabaseEndpoint"] = {"Value": att("OrdersDatabase", "Endpoint.Address")}
 for service in SERVICES:
-    O[name(service) + "GithubRoleArn"] = {"Value": att(name(service) + "GithubRole", "Arn")}
+    O[name(service) + "GithubUserName"] = {"Value": ref(name(service) + "GithubUser")}
 
 if __name__ == "__main__":
     output = HERE / "trial.json"

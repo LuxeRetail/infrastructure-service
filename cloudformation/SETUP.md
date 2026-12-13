@@ -2,9 +2,9 @@
 
 This guide uses one CloudFormation stack, `luxeretail-trial`, in `ap-southeast-2`. It provisions the six backend ECS services, network, ECR, 20 DynamoDB tables, RDS, Cognito, SQS, SES sender, monitoring, private backup bucket, and public product image bucket. The frontend is separate. [build.py](build.py) generates the deployment template from [dynamodb-tables.json](dynamodb-tables.json), and checks run in CI.
 
-Create the artifact bucket and GitHub OIDC infrastructure role manually in steps 2 and 3. GitHub Actions creates the application stack; email verification and GitHub settings also require manual setup. The HTTP API provides an AWS HTTPS URL, so no domain or ACM certificate is required. This deployment uses GitHub OIDC: there are no AWS access key IDs or secret access keys in GitHub. The only repository secret in the service workflows is the Sonar token.
+Create the artifact bucket and a programmatic infrastructure IAM user manually in steps 2 and 3. GitHub Actions creates the application stack; email verification and GitHub settings also require manual setup. The HTTP API provides an AWS HTTPS URL, so no domain or ACM certificate is required.
 
-**Account prerequisite:** AWS projects created through the new Free account experience can show **Feature unavailable** on IAM → Identity Providers. This was observed in the LuxeRetail project. GitHub OIDC and this pipeline need that feature. AWS says activating advanced features first requires upgrading to a Paid Plan, and activation cannot be reversed. Remaining Free Tier credits may still apply to eligible usage, but charges beyond credits become payable. Do not run the infrastructure pipeline until the account plan and IAM availability are resolved. [Advanced features](https://docs.aws.amazon.com/accounts/latest/reference/activate-advanced-features.html), [AWS account plans](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier-plans.html).
+**Free project compatibility:** IAM Identity Providers is unavailable in this project's Free account plan, so this pipeline uses IAM user access keys stored as GitHub **environment secrets**. Create one infrastructure user manually and one limited user per service through the stack. Protect the `trial` environments, rotate the keys after the demonstration, and remove unused keys. Never put a secret access key in this file or in Git. This route does not require upgrading the AWS account. [AWS Free project policy](https://docs.aws.amazon.com/accounts/latest/reference/scps-and-rcps-for-projects.html), [IAM access keys](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html).
 
 ## Credit budget and deployment size
 
@@ -26,28 +26,11 @@ The stack's monthly budget defaults to **$10 gross usage**. Set `MONTHLY_BUDGET_
 
 In **S3 → Create bucket**, choose a globally unique name such as `luxeretail-trial-cfn-YOUR-ACCOUNT-ID`. Keep all **Block Public Access** settings on, enable versioning and default SSE-S3 encryption. Record the bucket name as `CFN_ARTIFACT_BUCKET`. It stores the uploaded CloudFormation template. Do not use it for product images.
 
-## 3. Bootstrap GitHub OIDC and the infrastructure role
+## 3. Create the infrastructure IAM user and access key
 
-In **IAM → Identity providers → Add provider**, choose **OpenID Connect**. Provider URL: `https://token.actions.githubusercontent.com`. Audience: `sts.amazonaws.com`. If the provider already exists in this account, use it. Record its ARN as `GITHUB_OIDC_PROVIDER_ARN`.
+In **IAM → IAM users → Create user**, create `luxeretail-trial-infrastructure-github`. Do not enable console access. Attach `AdministratorAccess` for the initial stack bootstrap, because this user must create IAM roles, service users, networking, data stores and compute resources. Restrict the GitHub `trial` environment to `main` and require a reviewer if available. This is a powerful long-lived credential: remove its access key when infrastructure changes are finished, and create a fresh key for later changes.
 
-Create an IAM role named `luxeretail-trial-infrastructure-github` with this trust policy. Replace `ACCOUNT_ID` and `GITHUB_OWNER`. The repository must actually be named `infrastructure-service`, and the workflow uses the GitHub environment `trial`.
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [{
-    "Effect": "Allow",
-    "Principal": {"Federated": "arn:aws:iam::ACCOUNT_ID:oidc-provider/token.actions.githubusercontent.com"},
-    "Action": "sts:AssumeRoleWithWebIdentity",
-    "Condition": {"StringEquals": {
-      "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-      "token.actions.githubusercontent.com:sub": "repo:GITHUB_OWNER/infrastructure-service:environment:trial"
-    }}
-  }]
-}
-```
-
-For the first trial deployment, attach `AdministratorAccess` to this infrastructure role. It must create IAM roles and policies, network, data and compute resources. Restrict the GitHub `trial` environment to the `main` branch and require a reviewer if your GitHub plan supports it. After the stack is established, replace this broad bootstrap policy with a scoped CloudFormation service role and artifact bucket access. The six **service** deploy roles created by the stack are scoped to their own deployment resources. [GitHub OIDC for AWS](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws).
+Open that user → **Security credentials → Access keys → Create access key**. Choose the third-party service/CI use case if shown. Copy the access key ID and secret access key directly into `infrastructure-service` → **Settings → Environments → trial → Environment secrets** as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. The secret is shown only once. Do not paste it into notes, chat or source files.
 
 ## 4. Set infrastructure GitHub variables
 
@@ -56,9 +39,6 @@ In the `infrastructure-service` GitHub repository, open **Settings → Environme
 | Variable | Value |
 |---|---|
 | `AWS_REGION` | `ap-southeast-2` |
-| `AWS_INFRA_ROLE_ARN` | ARN of `luxeretail-trial-infrastructure-github` |
-| `GITHUB_OIDC_PROVIDER_ARN` | ARN from step 3 |
-| `GITHUB_OWNER` | Exact GitHub user or organization owning all seven repositories |
 | `CFN_ARTIFACT_BUCKET` | Private bucket from step 2 |
 | `BUDGET_EMAIL` | Your alert email |
 | `SES_FROM_EMAIL` | Email address you will verify for SES |
@@ -68,7 +48,7 @@ In the `infrastructure-service` GitHub repository, open **Settings → Environme
 | `CORS_ALLOWED_ORIGINS` | Exact frontend origin; optional until frontend is ready |
 | `MONTHLY_BUDGET_USD` | Optional gross-cost alert threshold; default is `10` |
 
-These are variables, not credentials. **Do not add `AWS_ACCESS_KEY_ID` or `AWS_SECRET_ACCESS_KEY` as GitHub secrets.** `AWS_INFRA_ROLE_ARN` is an identifier, not a secret. [GitHub variables and secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets).
+These entries are nonsecret variables. The two AWS access key values from step 3 belong in the `trial` **environment secrets**, never in variables or Git. [GitHub environment secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets).
 
 ## 5. Run the infrastructure pipeline
 
@@ -91,25 +71,26 @@ The product image bucket grants public `GetObject` only for `products/*`. AWS ac
 Repeat for `user-service`, `product-service`, `inventory-service`, `order-service`, `notification-service`, and `api-gateway`. Their repository names must match exactly. In each repository:
 
 1. **Settings → Environments → New environment → `trial`**, restrict to `main`.
-2. Add these **environment variables**: `AWS_REGION=ap-southeast-2`, `ECS_CLUSTER=luxeretail-trial`, `ECS_SERVICE=REPOSITORY_NAME`, `ECR_REPOSITORY=luxeretail-trial/REPOSITORY_NAME`, and `AWS_DEPLOY_ROLE_ARN` from the matching CloudFormation output (for example, `ProductServiceGithubRoleArn`).
-3. Under **Settings → Secrets and variables → Actions → Variables**, add repository variables `SONAR_ORG` and `SONAR_PROJECT_KEY`. Under **Secrets**, add repository secret `SONAR_TOKEN` from the matching Sonar project.
-4. Add repository variable `ENABLE_AWS_DEPLOY=true` only after the stack, Sonar project, and environment variables exist. This value must be a **repository variable** because the workflow checks it before entering the `trial` environment.
-5. Push each service to `main` in this order: User, Product, Inventory, Order, Notification, Gateway. Their workflows run Maven, Sonar, Trivy, ECR publish, owned migrations, ECS rollout and revision verification. Product's image includes the S3 upload endpoint.
+2. Add these **environment variables**: `AWS_REGION=ap-southeast-2`, `ECS_CLUSTER=luxeretail-trial`, `ECS_SERVICE=REPOSITORY_NAME`, and `ECR_REPOSITORY=luxeretail-trial/REPOSITORY_NAME`.
+3. In AWS **IAM → IAM users**, open the service's `luxeretail-trial-REPOSITORY_NAME-github` user created by CloudFormation. Under **Security credentials**, create an access key. Put its two values directly into that repository's `trial` **environment secrets** as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Use only the matching service user; do not reuse the infrastructure key.
+4. Under **Settings → Secrets and variables → Actions → Variables**, add repository variables `SONAR_ORG` and `SONAR_PROJECT_KEY`. Under **Secrets**, add repository secret `SONAR_TOKEN` from the matching Sonar project.
+5. Add repository variable `ENABLE_AWS_DEPLOY=true` only after the stack, Sonar project, and environment secrets/variables exist. This value must be a **repository variable** because the workflow checks it before entering the `trial` environment.
+6. Push each service to `main` in this order: User, Product, Inventory, Order, Notification, Gateway. Their workflows run Maven, Sonar, Trivy, ECR publish, owned migrations, ECS rollout and revision verification. Product's image includes the S3 upload endpoint.
 
-No AWS credentials are stored in any service repository. Service GitHub roles are created by CloudFormation and trusted for `repo:GITHUB_OWNER/REPOSITORY_NAME:environment:trial` only.
+AWS keys are stored only in protected GitHub environment secrets. Service IAM users are created by CloudFormation with permissions scoped to their deployment resources; their keys are created manually and are not CloudFormation outputs.
 
-### Copy each stack output to the matching GitHub repository
+### Match each IAM user to its GitHub repository
 
-Find the values in **AWS Console → CloudFormation → Stacks → luxeretail-trial → Outputs** after the infrastructure `apply` run. In each GitHub repository, open **Settings → Environments → trial → Environment variables**. Copy the value from the left column into variable `AWS_DEPLOY_ROLE_ARN` in the repository on the right. Do not swap roles between repositories.
+Find the usernames in **AWS Console → CloudFormation → Stacks → luxeretail-trial → Outputs** after infrastructure `apply`. Open each user in IAM, create its access key, and put the two values into the matching repository's `trial` **environment secrets**. Do not swap keys between repositories.
 
 | CloudFormation output | GitHub repository |
 |---|---|
-| `UserServiceGithubRoleArn` | `LuxeRetail/user-service` |
-| `ProductServiceGithubRoleArn` | `LuxeRetail/product-service` |
-| `InventoryServiceGithubRoleArn` | `LuxeRetail/inventory-service` |
-| `OrderServiceGithubRoleArn` | `LuxeRetail/order-service` |
-| `NotificationServiceGithubRoleArn` | `LuxeRetail/notification-service` |
-| `ApiGatewayGithubRoleArn` | `LuxeRetail/api-gateway` |
+| `UserServiceGithubUserName` | `LuxeRetail/user-service` |
+| `ProductServiceGithubUserName` | `LuxeRetail/product-service` |
+| `InventoryServiceGithubUserName` | `LuxeRetail/inventory-service` |
+| `OrderServiceGithubUserName` | `LuxeRetail/order-service` |
+| `NotificationServiceGithubUserName` | `LuxeRetail/notification-service` |
+| `ApiGatewayGithubUserName` | `LuxeRetail/api-gateway` |
 
 For **each** of those six repositories, also put `AWS_REGION=ap-southeast-2`, `ECS_CLUSTER=luxeretail-trial`, `ECS_SERVICE=` followed by that repository's name, and `ECR_REPOSITORY=luxeretail-trial/` followed by the same name in **trial → Environment variables**. Put `SONAR_ORG` and that repository's `SONAR_PROJECT_KEY` in **Settings → Secrets and variables → Actions → Variables**, and put its Sonar token in **Actions → Secrets** as `SONAR_TOKEN`. The token comes from Sonar, not AWS. Finally set repository variable `ENABLE_AWS_DEPLOY=true`. A push to `main` runs the workflow; its Sonar gate runs on a main push even before AWS deployment is enabled, so set the Sonar values first.
 
@@ -127,4 +108,4 @@ Set `ENABLE_AWS_DEPLOY=false` in each service repository before pausing. Use ECS
 
 ## Resource inventory
 
-The stack template contains 131 resources: VPC, two public and two database subnets, internet gateway and public route, HTTP API and VPC Link, task and database security groups, six ECR repositories, six task definitions, six ECS services, six Cloud Map services, six task roles and six execution roles, six service GitHub deployment roles, 20 DynamoDB tables, one PostgreSQL RDS instance, SQS queue and DLQ, Cognito pool/domain/clients/groups, SES sender, two S3 buckets and bucket policies, CloudWatch logs/alarms/dashboard, SNS alerts and a monthly budget. [build.py](build.py) generates the exact properties and individual logical IDs. The schema names, owners and indexes are in [dynamodb-tables.json](dynamodb-tables.json).
+The stack template contains 131 resources: VPC, two public and two database subnets, internet gateway and public route, HTTP API and VPC Link, task and database security groups, six ECR repositories, six task definitions, six ECS services, six Cloud Map services, six task roles and six execution roles, six service GitHub deployment users, 20 DynamoDB tables, one PostgreSQL RDS instance, SQS queue and DLQ, Cognito pool/domain/clients/groups, SES sender, two S3 buckets and bucket policies, CloudWatch logs/alarms/dashboard, SNS alerts and a monthly budget. [build.py](build.py) generates the exact properties and individual logical IDs. The schema names, owners and indexes are in [dynamodb-tables.json](dynamodb-tables.json).
