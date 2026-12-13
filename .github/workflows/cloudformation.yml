@@ -1,0 +1,105 @@
+name: AWS infrastructure
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Build a change set or deploy it
+        required: true
+        type: choice
+        options: [plan, apply]
+      change_set_id:
+        description: Reviewed CloudFormation change set ARN (required for apply)
+        required: false
+        type: string
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python cloudformation/build.py
+      - run: python cloudformation/check.py
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    environment: trial
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python cloudformation/build.py
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_INFRA_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Check settings
+        if: inputs.action == 'plan'
+        env:
+          GITHUB_OWNER: ${{ vars.GITHUB_OWNER }}
+          ALLOWED_INGRESS_CIDR: ${{ vars.ALLOWED_INGRESS_CIDR }}
+          BUDGET_EMAIL: ${{ vars.BUDGET_EMAIL }}
+          SES_FROM_EMAIL: ${{ vars.SES_FROM_EMAIL }}
+          IMAGE_BUCKET_NAME: ${{ vars.IMAGE_BUCKET_NAME }}
+          BACKUP_BUCKET_NAME: ${{ vars.BACKUP_BUCKET_NAME }}
+          GITHUB_OIDC_PROVIDER_ARN: ${{ vars.GITHUB_OIDC_PROVIDER_ARN }}
+          CFN_ARTIFACT_BUCKET: ${{ vars.CFN_ARTIFACT_BUCKET }}
+        run: |
+          for name in GITHUB_OWNER ALLOWED_INGRESS_CIDR BUDGET_EMAIL SES_FROM_EMAIL IMAGE_BUCKET_NAME BACKUP_BUCKET_NAME GITHUB_OIDC_PROVIDER_ARN CFN_ARTIFACT_BUCKET; do
+            test -n "${!name}" || { echo "Missing $name"; exit 1; }
+          done
+      - name: Create a CloudFormation change set
+        if: inputs.action == 'plan'
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          GITHUB_OWNER: ${{ vars.GITHUB_OWNER }}
+          ALLOWED_INGRESS_CIDR: ${{ vars.ALLOWED_INGRESS_CIDR }}
+          CERTIFICATE_ARN: ${{ vars.CERTIFICATE_ARN }}
+          BUDGET_EMAIL: ${{ vars.BUDGET_EMAIL }}
+          SES_FROM_EMAIL: ${{ vars.SES_FROM_EMAIL }}
+          IMAGE_BUCKET_NAME: ${{ vars.IMAGE_BUCKET_NAME }}
+          BACKUP_BUCKET_NAME: ${{ vars.BACKUP_BUCKET_NAME }}
+          GITHUB_OIDC_PROVIDER_ARN: ${{ vars.GITHUB_OIDC_PROVIDER_ARN }}
+          CFN_ARTIFACT_BUCKET: ${{ vars.CFN_ARTIFACT_BUCKET }}
+          CALLBACK_URL: ${{ vars.CALLBACK_URL }}
+          CORS_ALLOWED_ORIGINS: ${{ vars.CORS_ALLOWED_ORIGINS }}
+        run: |
+          args=(cloudformation deploy --template-file cloudformation/trial.json --stack-name luxeretail-trial --s3-bucket "$CFN_ARTIFACT_BUCKET" --capabilities CAPABILITY_NAMED_IAM --no-fail-on-empty-changeset)
+          args+=(--parameter-overrides "GithubOwner=$GITHUB_OWNER" "AllowedIngressCidr=$ALLOWED_INGRESS_CIDR" "CertificateArn=$CERTIFICATE_ARN" "BudgetEmail=$BUDGET_EMAIL" "SesFromEmail=$SES_FROM_EMAIL" "ImageBucketName=$IMAGE_BUCKET_NAME" "BackupBucketName=$BACKUP_BUCKET_NAME" "GithubOidcProviderArn=$GITHUB_OIDC_PROVIDER_ARN")
+          if test -n "$CALLBACK_URL"; then args+=("CallbackUrl=$CALLBACK_URL"); fi
+          if test -n "$CORS_ALLOWED_ORIGINS"; then args+=("CorsAllowedOrigins=$CORS_ALLOWED_ORIGINS"); fi
+          args+=(--no-execute-changeset)
+          aws "${args[@]}"
+      - name: Apply the reviewed change set
+        if: inputs.action == 'apply'
+        env:
+          CHANGE_SET_ID: ${{ inputs.change_set_id }}
+        run: |
+          test -n "$CHANGE_SET_ID" || { echo 'Provide the reviewed change set ARN'; exit 1; }
+          STACK=$(aws cloudformation describe-change-set --change-set-name "$CHANGE_SET_ID" --query StackName --output text)
+          test "$STACK" = luxeretail-trial || { echo 'Change set belongs to another stack'; exit 1; }
+          TYPE=$(aws cloudformation describe-change-set --change-set-name "$CHANGE_SET_ID" --query ChangeSetType --output text)
+          aws cloudformation execute-change-set --change-set-name "$CHANGE_SET_ID"
+          if test "$TYPE" = CREATE; then
+            aws cloudformation wait stack-create-complete --stack-name luxeretail-trial
+          else
+            aws cloudformation wait stack-update-complete --stack-name luxeretail-trial
+          fi
+      - name: Sync Cognito client secrets to SSM
+        if: inputs.action == 'apply'
+        run: python cloudformation/sync_client_secrets.py
+      - name: Show nonsecret outputs
+        if: inputs.action == 'apply'
+        run: aws cloudformation describe-stacks --stack-name luxeretail-trial --query 'Stacks[0].Outputs' --output table

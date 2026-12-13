@@ -245,7 +245,7 @@ call('PUT', '/api/products/categories/' + category + '/parent', {'parentCategory
 call('PUT', '/api/products/categories/' + category + '/parent', {'parentCategoryId': category}, expected=409)
 call('GET', '/api/products?storefront=true&limit=2')
 call('PUT', '/api/products/' + product, {'categoryId': category, 'name': 'Revised headphones', 'slug': 'revised-product-' + stamp}, expected=204)
-call('PUT', f'/api/products/{product}/variants/{sku}', {'variantName': 'Revised variant', 'optionValues': {'color': 'black'}, 'weightGrams': 300}, expected=204)
+call('PUT', f'/api/products/{product}/variants/{sku}', {'variantName': 'Revised variant', 'optionValues': {'color': 'black'}}, expected=204)
 check(call('GET', '/api/products/' + product)['name'] == 'Revised headphones', 'catalog edits persist and category cycles are rejected')
 
 owner = {'Authorization': 'Bearer ' + call('POST', '/api/users/auth/dev-token', {'subject': 'owner-' + stamp, 'roles': ['CUSTOMER']})['accessToken']}

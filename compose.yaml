@@ -18,6 +18,24 @@ x-dynamodb-admin: &dynamodb-admin
   image: aaronshaf/dynamodb-admin:5.3.4
 
 services:
+  product-images:
+    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+    command: server /data --console-address :9001
+    environment:
+      MINIO_ROOT_USER: local
+      MINIO_ROOT_PASSWORD: local-password
+    ports:
+      - "127.0.0.1:${PRODUCT_IMAGE_PORT:-9000}:9000"
+    volumes:
+      - product-image-data:/data
+
+  product-images-init:
+    image: minio/mc:RELEASE.2025-08-13T08-35-41Z
+    depends_on:
+      - product-images
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["until mc alias set local http://product-images:9000 local local-password; do sleep 2; done; mc mb --ignore-existing local/product-images; mc anonymous set download local/product-images"]
+
   postgres:
     image: postgres:16-alpine
     environment:
@@ -197,6 +215,8 @@ services:
     depends_on:
       product-db:
         condition: service_healthy
+      product-images-init:
+        condition: service_completed_successfully
     environment:
       SPRING_PROFILES_ACTIVE: docker
       JAVA_TOOL_OPTIONS: "-Djava.security.properties=/app/dns.security"
@@ -204,6 +224,9 @@ services:
       USER_SERVICE_URL: http://user-service:8081
       USER_SERVICE_TOKEN: ${PRODUCT_USER_SERVICE_TOKEN:-}
       CATEGORY_TABLE_NAME: ${CATEGORY_TABLE_NAME:-categories}
+      PRODUCT_IMAGE_BUCKET: product-images
+      PRODUCT_IMAGE_S3_ENDPOINT: http://product-images:9000
+      PRODUCT_IMAGE_PUBLIC_BASE_URL: http://localhost:${PRODUCT_IMAGE_PORT:-9000}/product-images
     volumes:
       - ./dns.security:/app/dns.security:ro
     networks: [default, product-data]
@@ -284,6 +307,7 @@ services:
     networks: [default, notification-data]
 
 volumes:
+  product-image-data:
   queue-data:
   postgres-data:
   user-db-data:

@@ -3,3 +3,4 @@ evidence/
 .venv/
 __pycache__/
 *.pyc
+cloudformation/trial.json

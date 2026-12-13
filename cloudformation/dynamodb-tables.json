@@ -1,0 +1,205 @@
+{
+  "auth_principals": {
+    "owner": "user-service",
+    "hash_key": "principal_key",
+    "range_key": null,
+    "attributes": {
+      "principal_key": "S",
+      "profile_id": "S"
+    },
+    "gsis": [
+      {
+        "name": "gsi_profile_id",
+        "hash_key": "profile_id",
+        "range_key": null,
+        "projection_type": "ALL"
+      }
+    ]
+  },
+  "authorization_audit": {
+    "owner": "user-service",
+    "hash_key": "principal_key",
+    "range_key": "timestamp_event_key",
+    "attributes": {
+      "principal_key": "S",
+      "timestamp_event_key": "S"
+    },
+    "gsis": []
+  },
+  "customer_addresses": {
+    "owner": "user-service",
+    "hash_key": "customer_id",
+    "range_key": "address_id",
+    "attributes": {
+      "address_id": "S",
+      "customer_id": "S"
+    },
+    "gsis": []
+  },
+  "customers": {
+    "owner": "user-service",
+    "hash_key": "customer_id",
+    "range_key": null,
+    "attributes": {
+      "customer_id": "S",
+      "contact_email": "S"
+    },
+    "gsis": [
+      {
+        "name": "gsi_contact_email",
+        "hash_key": "contact_email",
+        "range_key": null,
+        "projection_type": "ALL"
+      }
+    ]
+  },
+  "employees": {
+    "owner": "user-service",
+    "hash_key": "employee_id",
+    "range_key": null,
+    "attributes": {
+      "employee_id": "S"
+    },
+    "gsis": []
+  },
+  "role_assignments": {
+    "owner": "user-service",
+    "hash_key": "principal_key",
+    "range_key": "scope_role_key",
+    "attributes": {
+      "scope_role_key": "S",
+      "principal_key": "S"
+    },
+    "gsis": []
+  },
+  "role_permissions": {
+    "owner": "user-service",
+    "hash_key": "role_code",
+    "range_key": "permission_code",
+    "attributes": {
+      "role_code": "S",
+      "permission_code": "S"
+    },
+    "gsis": []
+  },
+  "roles": {
+    "owner": "user-service",
+    "hash_key": "role_code",
+    "range_key": null,
+    "attributes": {
+      "role_code": "S"
+    },
+    "gsis": []
+  },
+  "customer_email_claims": {
+    "owner": "user-service",
+    "hash_key": "email",
+    "range_key": null,
+    "attributes": {
+      "email": "S"
+    },
+    "gsis": []
+  },
+  "inventory_locations": {
+    "owner": "inventory-service",
+    "hash_key": "location_id",
+    "range_key": null,
+    "attributes": {
+      "location_id": "S"
+    },
+    "gsis": []
+  },
+  "stock": {
+    "owner": "inventory-service",
+    "hash_key": "sku",
+    "range_key": "location_id",
+    "attributes": {
+      "sku": "S",
+      "location_id": "S"
+    },
+    "gsis": []
+  },
+  "stock_reservations": {
+    "owner": "inventory-service",
+    "hash_key": "order_id",
+    "range_key": "location_sku_key",
+    "attributes": {
+      "order_id": "S",
+      "location_sku_key": "S"
+    },
+    "gsis": []
+  },
+  "notification_deliveries": {
+    "owner": "notification-service",
+    "hash_key": "event_id",
+    "range_key": "channel_recipient_key",
+    "attributes": {
+      "event_id": "S",
+      "channel_recipient_key": "S"
+    },
+    "gsis": []
+  },
+  "user_service_schema_migrations": {
+    "owner": "user-service",
+    "hash_key": "version",
+    "range_key": null,
+    "attributes": {
+      "version": "S"
+    },
+    "gsis": []
+  },
+  "inventory_service_schema_migrations": {
+    "owner": "inventory-service",
+    "hash_key": "version",
+    "range_key": null,
+    "attributes": {
+      "version": "S"
+    },
+    "gsis": []
+  },
+  "notification_service_schema_migrations": {
+    "owner": "notification-service",
+    "hash_key": "version",
+    "range_key": null,
+    "attributes": {
+      "version": "S"
+    },
+    "gsis": []
+  },
+  "product_schema_migrations": {
+    "owner": "product-service",
+    "hash_key": "migration_id",
+    "range_key": null,
+    "attributes": {
+      "migration_id": "S"
+    },
+    "gsis": []
+  },
+  "categories": {
+    "owner": "product-service",
+    "hash_key": "category_id",
+    "range_key": null,
+    "attributes": {
+      "category_id": "S"
+    },
+    "gsis": []
+  },
+  "products": {
+    "owner": "product-service",
+    "hash_key": "product_id",
+    "range_key": null,
+    "attributes": {
+      "product_id": "S"
+    },
+    "gsis": []
+  },
+  "product_variants": {
+    "owner": "product-service",
+    "hash_key": "sku",
+    "range_key": null,
+    "attributes": {
+      "sku": "S"
+    },
+    "gsis": []
+  }
+}

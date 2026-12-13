@@ -58,7 +58,7 @@ def run(args):
                     ConditionExpression='attribute_not_exists(version) OR #o = :owner',
                     ExpressionAttributeNames={'#o': 'owner'}, ExpressionAttributeValues={':owner': {'S': token}})
     try:
-        files = sorted((ROOT / args.service / 'db' / 'migration').glob('V*.json'))
+        files = sorted((Path(args.migration_dir) if args.migration_dir else ROOT / args.service / 'db' / 'migration').glob('V*.json'))
         if not files:
             raise RuntimeError('No migration files found')
         if any(not re.fullmatch(r'V[0-9]{3}__[a-z0-9_]+\.json', file.name) for file in files):
@@ -132,10 +132,14 @@ def run(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('service', choices=['user-service', 'inventory-service', 'notification-service'])
-    parser.add_argument('--endpoint', required=True)
+    parser.add_argument('--endpoint', help='Omit for real AWS; required with --local')
+    parser.add_argument('--migration-dir', help='Override migration directory for independent repository CI')
     parser.add_argument('--local', action='store_true', help='Use dummy credentials for isolated local databases')
     parser.add_argument('--region', default='us-east-1')
     parser.add_argument('--prefix', default='')
     parser.add_argument('--status', action='store_true')
     parser.add_argument('--recover', metavar='VERSION')
-    run(parser.parse_args())
+    args = parser.parse_args()
+    if args.local and not args.endpoint:
+        parser.error('--local requires --endpoint')
+    run(args)
