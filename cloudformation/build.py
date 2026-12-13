@@ -123,8 +123,8 @@ for table, schema in SCHEMAS.items():
     for g in schema["gsis"]:
         gkeys = [{"AttributeName": g["hash_key"], "KeyType": "HASH"}]
         if g["range_key"]: gkeys.append({"AttributeName": g["range_key"], "KeyType": "RANGE"})
-        gsis.append({"IndexName": g["name"], "KeySchema": gkeys, "Projection": {"ProjectionType": g["projection_type"]}, "ProvisionedThroughput": {"ReadCapacityUnits": 1, "WriteCapacityUnits": 1}})
-    props = {"TableName": TABLE_PREFIX + table, "AttributeDefinitions": attrs, "KeySchema": keys, "BillingMode": "PROVISIONED", "ProvisionedThroughput": {"ReadCapacityUnits": 1, "WriteCapacityUnits": 1}, "SSESpecification": {"SSEEnabled": True}, "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": {"Fn::If": ["UsePitr", True, False]}}, "DeletionProtectionEnabled": True, "Tags": [{"Key": "OwnerService", "Value": schema["owner"]}]}
+        gsis.append({"IndexName": g["name"], "KeySchema": gkeys, "Projection": {"ProjectionType": g["projection_type"]}})
+    props = {"TableName": TABLE_PREFIX + table, "AttributeDefinitions": attrs, "KeySchema": keys, "BillingMode": "PAY_PER_REQUEST", "SSESpecification": {"SSEEnabled": True}, "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": {"Fn::If": ["UsePitr", True, False]}}, "DeletionProtectionEnabled": True, "Tags": [{"Key": "OwnerService", "Value": schema["owner"]}]}
     if gsis: props["GlobalSecondaryIndexes"] = gsis
     R["Table" + name(table)] = resource("DynamoDB::Table", props, DeletionPolicy="Retain", UpdateReplacePolicy="Retain")
 
