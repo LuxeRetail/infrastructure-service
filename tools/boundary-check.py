@@ -1,4 +1,5 @@
 """Final local boundary/contract checks. Run after the failure suite has restored services."""
+import os
 import json
 from pathlib import Path
 import argparse
@@ -10,6 +11,9 @@ import uuid
 import subprocess
 from datetime import datetime, timezone
 import boto3
+
+# Placeholder accepted by the local emulators; not an AWS credential.
+LOCAL_KEY = os.getenv('LOCAL_EMULATOR_KEY', 'local')
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = 'http://127.0.0.1:8080'
@@ -52,7 +56,7 @@ call('POST', '/api/inventory/reservations/cancel', cancel, 204)
 call('POST', '/api/inventory/reservations', {**cancel, 'items': body['items']}, 409)
 print('PASS all remaining direct API contracts, SERVICE isolation and idempotent compensation', flush=True)
 
-sqs = boto3.client('sqs', endpoint_url='http://127.0.0.1:9324', region_name='us-east-1', aws_access_key_id='local', aws_secret_access_key='local')
+sqs = boto3.client('sqs', endpoint_url='http://127.0.0.1:9324', region_name='us-east-1', aws_access_key_id=LOCAL_KEY, aws_secret_access_key=LOCAL_KEY)
 queue = 'http://127.0.0.1:9324' + urlparse(sqs.get_queue_url(QueueName='order-events')['QueueUrl']).path
 event_id, order_id = str(uuid.uuid4()), str(uuid.uuid4())
 event = {'eventId': event_id, 'orderId': order_id, 'eventType': 'OrderCreated', 'orderNumber': 'AUDIT-' + stamp,

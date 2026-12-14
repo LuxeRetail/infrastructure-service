@@ -3,6 +3,7 @@
 Run after start-local.ps1. Briefly stops individual services and the broker, then restores them.
 Never invokes AWS or sends real email: the Compose stack must use the local profile.
 """
+import os
 import concurrent.futures
 import json
 from pathlib import Path
@@ -17,11 +18,14 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+# Placeholder accepted by the local emulators; not an AWS credential.
+LOCAL_KEY = os.getenv('LOCAL_EMULATOR_KEY', 'local')
+
 INFRA = Path(__file__).resolve().parent.parent
 BASE = 'http://127.0.0.1:8080'
 STAMP = uuid.uuid4().hex[:12]
 SQS = boto3.client('sqs', endpoint_url='http://127.0.0.1:9324', region_name='us-east-1',
-                   aws_access_key_id='local', aws_secret_access_key='local',
+                   aws_access_key_id=LOCAL_KEY, aws_secret_access_key=LOCAL_KEY,
                    config=Config(connect_timeout=2, read_timeout=5, retries={'max_attempts': 0}))
 checks = []
 restore = False
@@ -176,7 +180,7 @@ try:
 
     # Simulate termination after provider send but before durable SENT persistence.
     dynamo = boto3.client('dynamodb', endpoint_url='http://127.0.0.1:8004', region_name='us-east-1',
-                          aws_access_key_id='local', aws_secret_access_key='local')
+                          aws_access_key_id=LOCAL_KEY, aws_secret_access_key=LOCAL_KEY)
     uncertain_event = {**original, 'eventId': str(uuid.uuid4())}
     original_row = dynamo.get_item(TableName='notification_deliveries', Key={
         'event_id': {'S': original['eventId']}, 'channel_recipient_key': {'S': 'EMAIL'}}, ConsistentRead=True)['Item']

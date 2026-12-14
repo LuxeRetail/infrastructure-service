@@ -1,4 +1,5 @@
 """Test migrations against a disposable DynamoDB container; application databases are never accessed."""
+import os
 import json
 import hashlib
 from pathlib import Path
@@ -9,13 +10,16 @@ import time
 from botocore.config import Config
 import boto3
 
+# Placeholder accepted by the local emulators; not an AWS credential.
+LOCAL_KEY = os.getenv('LOCAL_EMULATOR_KEY', 'local')
+
 ROOT = Path(__file__).resolve().parents[2]
 
 def verify(endpoint):
     prefix = 'test_' + uuid.uuid4().hex[:10] + '_'
     for service in ('user-service', 'inventory-service', 'notification-service'):
         client = boto3.client('dynamodb', endpoint_url=endpoint, region_name='us-east-1',
-                              aws_access_key_id='local', aws_secret_access_key='local')
+                              aws_access_key_id=LOCAL_KEY, aws_secret_access_key=LOCAL_KEY)
         command = [sys.executable, str(Path(__file__).with_name('dynamo-migrate.py')), service,
                    '--endpoint', endpoint, '--local', '--prefix', prefix]
         def invoke(extra=(), success=True):
@@ -63,7 +67,7 @@ def main():
         port = details['NetworkSettings']['Ports']['8000/tcp'][0]['HostPort']
         endpoint = 'http://127.0.0.1:' + port
         client = boto3.client('dynamodb', endpoint_url=endpoint, region_name='us-east-1',
-            aws_access_key_id='local', aws_secret_access_key='local',
+            aws_access_key_id=LOCAL_KEY, aws_secret_access_key=LOCAL_KEY,
             config=Config(connect_timeout=1, read_timeout=2, retries={'max_attempts': 0}))
         deadline = time.monotonic() + 45
         while True:

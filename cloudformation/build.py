@@ -184,19 +184,23 @@ for service in SERVICES:
 # Plain HTTP is accepted: Jaeger has no TLS and only our task security groups can reach port 4318.
 TRACE_ENDPOINT = "http://jaeger.luxeretail.internal:4318/v1/traces"  # NOSONAR
 
+def internal_url(service, port):
+    # Plain HTTP is accepted: these names resolve only inside the VPC and security groups limit callers.
+    return f"http://{service}.luxeretail.internal:{port}"  # NOSONAR
+
 common_env = {
     "SPRING_PROFILES_ACTIVE": "prod", "AWS_REGION": ref("AWS::Region"), "SERVER_ADDRESS": "0.0.0.0",
     "JAVA_TOOL_OPTIONS": "-XX:MaxRAMPercentage=65 -Djava.security.properties=/app/dns.security",
     "COGNITO_ISSUER_URI": sub("https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}"),
     "COGNITO_CLIENT_ID": ref("WebClient"),
     "COGNITO_M2M_CLIENT_ID": join([ref(name(s) + "Client") if i == 0 else join([",", ref(name(s) + "Client")]) for i, s in enumerate(M2M)]),
-    "USER_SERVICE_URL": "http://user-service.luxeretail.internal:8081",
-    "PRODUCT_SERVICE_URL": "http://product-service.luxeretail.internal:8082",
-    "PRODUCT_BASE_URL": "http://product-service.luxeretail.internal:8082",
-    "INVENTORY_SERVICE_URL": "http://inventory-service.luxeretail.internal:8083",
-    "INVENTORY_BASE_URL": "http://inventory-service.luxeretail.internal:8083",
-    "ORDER_SERVICE_URL": "http://order-service.luxeretail.internal:8084",
-    "NOTIFICATION_SERVICE_URL": "http://notification-service.luxeretail.internal:8085",
+    "USER_SERVICE_URL": internal_url("user-service", 8081),
+    "PRODUCT_SERVICE_URL": internal_url("product-service", 8082),
+    "PRODUCT_BASE_URL": internal_url("product-service", 8082),
+    "INVENTORY_SERVICE_URL": internal_url("inventory-service", 8083),
+    "INVENTORY_BASE_URL": internal_url("inventory-service", 8083),
+    "ORDER_SERVICE_URL": internal_url("order-service", 8084),
+    "NOTIFICATION_SERVICE_URL": internal_url("notification-service", 8085),
     "CORS_ALLOWED_ORIGINS": ref("CorsAllowedOrigins"), "AWS_SQS_ORDER_QUEUE": att("OrderQueue", "QueueName"),
     "DYNAMODB_LOCAL_ENDPOINT": "", "DYNAMODB_ENDPOINT": "",
     "TRACING_SAMPLING_PROBABILITY": "1.0",
