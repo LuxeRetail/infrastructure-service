@@ -175,6 +175,8 @@ for service in SERVICES:
         inline_policy("OrderServiceTaskRole", "OrderQueueSend", [allow(["sqs:GetQueueUrl", "sqs:GetQueueAttributes", "sqs:SendMessage"], att("OrderQueue", "Arn"))])
     if service == "notification-service":
         inline_policy("NotificationServiceTaskRole", "OrderQueueConsume", [allow(["sqs:GetQueueUrl", "sqs:GetQueueAttributes", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility"], att("OrderQueue", "Arn"))])
+        # The consumer quarantines unprocessable messages itself, before SQS redrive would.
+        inline_policy("NotificationServiceTaskRole", "OrderDlqSend", [allow(["sqs:GetQueueUrl", "sqs:SendMessage"], att("OrderDlq", "Arn"))])
         inline_policy("NotificationServiceTaskRole", "SendEmail", [allow("ses:SendEmail", sub("arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SesFromEmail}"))])
     if service == "product-service":
         inline_policy("ProductServiceTaskRole", "ProductImageWrite", [allow(["s3:PutObject", "s3:DeleteObject"], sub("arn:${AWS::Partition}:s3:::${ImageBucketName}/products/*"))])
