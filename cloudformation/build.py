@@ -181,6 +181,9 @@ for service in SERVICES:
     if service == "product-service":
         inline_policy("ProductServiceTaskRole", "ProductImageWrite", [allow(["s3:PutObject", "s3:DeleteObject"], sub("arn:${AWS::Partition}:s3:::${ImageBucketName}/products/*"))])
 
+# Plain HTTP is accepted: Jaeger has no TLS and only our task security groups can reach port 4318.
+TRACE_ENDPOINT = "http://jaeger.luxeretail.internal:4318/v1/traces"  # NOSONAR
+
 common_env = {
     "SPRING_PROFILES_ACTIVE": "prod", "AWS_REGION": ref("AWS::Region"), "SERVER_ADDRESS": "0.0.0.0",
     "JAVA_TOOL_OPTIONS": "-XX:MaxRAMPercentage=65 -Djava.security.properties=/app/dns.security",
@@ -197,7 +200,7 @@ common_env = {
     "CORS_ALLOWED_ORIGINS": ref("CorsAllowedOrigins"), "AWS_SQS_ORDER_QUEUE": att("OrderQueue", "QueueName"),
     "DYNAMODB_LOCAL_ENDPOINT": "", "DYNAMODB_ENDPOINT": "",
     "TRACING_SAMPLING_PROBABILITY": "1.0",
-    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://jaeger.luxeretail.internal:4318/v1/traces",
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": TRACE_ENDPOINT,
 }
 for service, port in SERVICES.items():
     sid = name(service)
@@ -310,7 +313,7 @@ O["FrontendDeployRoleArn"] = {"Value": att("FrontendDeployRole", "Arn")}
 O["FrontendUrl"] = {"Value": sub("https://${FrontendDistribution.DomainName}")}
 O["FrontendBucketName"] = {"Value": ref("FrontendBucket")}
 O["FrontendDistributionId"] = {"Value": ref("FrontendDistribution")}
-O["TracingEndpoint"] = {"Value": "http://jaeger.luxeretail.internal:4318/v1/traces"}
+O["TracingEndpoint"] = {"Value": TRACE_ENDPOINT}
 O["LoadBalancerDnsName"] = {"Value": att("LoadBalancer", "DNSName")}
 O["ApiEndpoint"] = {"Value": att("HttpApi", "ApiEndpoint")}
 O["UserPoolId"] = {"Value": ref("UserPool")}
