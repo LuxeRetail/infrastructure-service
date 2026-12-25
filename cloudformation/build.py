@@ -177,7 +177,8 @@ for service in SERVICES:
         inline_policy("NotificationServiceTaskRole", "OrderQueueConsume", [allow(["sqs:GetQueueUrl", "sqs:GetQueueAttributes", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility"], att("OrderQueue", "Arn"))])
         # The consumer quarantines unprocessable messages itself, before SQS redrive would.
         inline_policy("NotificationServiceTaskRole", "OrderDlqSend", [allow(["sqs:GetQueueUrl", "sqs:SendMessage"], att("OrderDlq", "Arn"))])
-        inline_policy("NotificationServiceTaskRole", "SendEmail", [allow("ses:SendEmail", sub("arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SesFromEmail}"))])
+        # SES sandbox authorizes the sender and every verified recipient identity for ses:SendEmail.
+        inline_policy("NotificationServiceTaskRole", "SendEmail", [allow("ses:SendEmail", sub("arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*"))])
     if service == "product-service":
         inline_policy("ProductServiceTaskRole", "ProductImageWrite", [allow(["s3:PutObject", "s3:DeleteObject"], sub("arn:${AWS::Partition}:s3:::${ImageBucketName}/products/*"))])
 
